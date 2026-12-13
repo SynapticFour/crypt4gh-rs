@@ -63,4 +63,6 @@ round trips, re-wrapping, ranges and region tickets.
 - **Format tests moved here from Ferrum** (`crates/ferrum-crypt4gh/tests`): Python interop and segment
   nonces, in `tests/interop.rs` and `tests/segments.rs`.
 
+- **Housekeeping (v0.4.1-s4.2):** stable rustfmt configuration and formatting, all clippy warnings fixed (including `generate_keys` no longer making the public key file world-writable on Unix and `read_lines` no longer dropping read errors), `bincode` replaced by explicit little-endian reads, and a header packet length below 4 is an error instead of an overflow panic. CI checks formatting and clippy.
+
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).

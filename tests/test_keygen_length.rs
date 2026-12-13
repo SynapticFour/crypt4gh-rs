@@ -35,8 +35,13 @@ fn test_keygen_length_not_encrypted() -> TestResult {
 	let alice_sk_path = temp_file("alice.sec");
 	let callback = Ok("".to_string());
 
-	crypt4gh::keys::generate_keys(PathBuf::from(&alice_sk_path), PathBuf::from(&alice_pk_path), callback, None)
-		.expect("Unable to generate Bob's keys");
+	crypt4gh::keys::generate_keys(
+		PathBuf::from(&alice_sk_path),
+		PathBuf::from(&alice_pk_path),
+		callback,
+		None,
+	)
+	.expect("Unable to generate Bob's keys");
 
 	count_characters(&temp_file("alice.pub"), 36 + 45 + 34);
 	count_characters(&temp_file("alice.sec"), 37 + 73 + 35);

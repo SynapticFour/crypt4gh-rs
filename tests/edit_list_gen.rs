@@ -4,12 +4,17 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use chacha20poly1305::{self, Key, Nonce};
 use crypt4gh::error::Crypt4GHError;
-use chacha20poly1305::{ self, Key, Nonce };
-use rand_chacha;
 use rand::{Rng, SeedableRng};
 
-pub fn generate(sk: &str, recipient_pk: &str, input: &str, outfile: &mut File, passphrase: &str) -> Result<(), Crypt4GHError> {
+pub fn generate(
+	sk: &str,
+	recipient_pk: &str,
+	input: &str,
+	outfile: &mut File,
+	passphrase: &str,
+) -> Result<(), Crypt4GHError> {
 	let mut rng = rand::thread_rng();
 
 	let parts = input.lines().collect::<Vec<_>>();
@@ -39,7 +44,11 @@ pub fn generate(sk: &str, recipient_pk: &str, input: &str, outfile: &mut File, p
 	let recipient_pubkey = crypt4gh::keys::get_public_key(PathBuf::from(recipient_pk))?;
 
 	log::debug!("Sec: {:?}\n with length: {:?}", seckey, seckey.len());
-	log::debug!("Pub: {:?}\n with length: {:?}", recipient_pubkey, recipient_pubkey.len());
+	log::debug!(
+		"Pub: {:?}\n with length: {:?}",
+		recipient_pubkey,
+		recipient_pubkey.len()
+	);
 
 	let keys = vec![crypt4gh::Keys {
 		method: 0,
@@ -80,7 +89,7 @@ pub fn generate(sk: &str, recipient_pk: &str, input: &str, outfile: &mut File, p
 		let nonce = Nonce::from_slice(&random_buf);
 		let key = Key::from_slice(&session_key);
 
-		let encrypted_segment = crypt4gh::encrypt_segment(segment, *nonce, &key)?;
+		let encrypted_segment = crypt4gh::encrypt_segment(segment, *nonce, key)?;
 		outfile.write_all(&encrypted_segment)?;
 	}
 

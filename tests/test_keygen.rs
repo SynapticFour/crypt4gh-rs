@@ -21,8 +21,13 @@ fn test_keygen() -> TestResult {
 	let alice_sk_path = temp_file("alice.sec");
 	let callback2 = Ok(ALICE_PASSPHRASE.to_string());
 
-	crypt4gh::keys::generate_keys(PathBuf::from(&alice_sk_path), PathBuf::from(&alice_pk_path), callback2, None)
-		.expect("Unable to generate Alice's keys");
+	crypt4gh::keys::generate_keys(
+		PathBuf::from(&alice_sk_path),
+		PathBuf::from(&alice_pk_path),
+		callback2,
+		None,
+	)
+	.expect("Unable to generate Alice's keys");
 
 	// Encrypt
 	CommandUnderTest::new()

@@ -75,8 +75,7 @@ fn retrieve_private_key(sk: Option<PathBuf>, generate: bool) -> Result<Vec<u8>, 
 	if generate && seckey_path.is_none() {
 		let skey = keys::generate_private_key()?;
 		Ok(skey)
-	}
-	else {
+	} else {
 		let path = seckey_path.expect("Unable to extract the secret key");
 		if !path.is_file() {
 			return Err(Crypt4GHError::ReadSecretKeyFileError(path));
@@ -85,12 +84,11 @@ fn retrieve_private_key(sk: Option<PathBuf>, generate: bool) -> Result<Vec<u8>, 
 		let passphrase: Result<String, Crypt4GHError> = match std::env::var(PASSPHRASE) {
 			Ok(_) => {
 				log::warn!("Warning: Using a passphrase in an environment variable is insecure");
-				std::env::var(PASSPHRASE).map_err(|e| Crypt4GHError::NoPassphrase(e.into())) // TODO: Does this make sure it's set/unset?
+				std::env::var(PASSPHRASE).map_err(|e| Crypt4GHError::NoPassphrase(e.into()))
+				// TODO: Does this make sure it's set/unset?
 			},
-			Err(_) => {
-				prompt_password(format!("Passphrase for {:?}: ", path))
-					.map_err(|e| Crypt4GHError::NoPassphrase(e.into()))
-			},
+			Err(_) => prompt_password(format!("Passphrase for {:?}: ", path))
+				.map_err(|e| Crypt4GHError::NoPassphrase(e.into())),
 		};
 
 		get_private_key(path.to_owned(), passphrase)
@@ -100,8 +98,7 @@ fn retrieve_private_key(sk: Option<PathBuf>, generate: bool) -> Result<Vec<u8>, 
 fn build_recipients(recipient_pk: &[PathBuf], sk: &[u8]) -> Result<HashSet<Keys>, Crypt4GHError> {
 	if recipient_pk.is_empty() {
 		Err(Crypt4GHError::NoRecipients)
-	}
-	else {
+	} else {
 		recipient_pk
 			.iter()
 			.filter(|&pk| Path::new(pk).exists())
@@ -193,7 +190,13 @@ fn run_reencrypt(sk: Option<PathBuf>, recipient_pk: &[PathBuf], trim: bool) -> R
 	crypt4gh::reencrypt(&keys, &recipient_keys, &mut io::stdin(), &mut io::stdout(), trim)
 }
 
-fn run_keygen(sk: PathBuf, pk: PathBuf, comment: Option<String>, nocrypt: bool, force: bool) -> Result<(), Crypt4GHError> {
+fn run_keygen(
+	sk: PathBuf,
+	pk: PathBuf,
+	comment: Option<String>,
+	nocrypt: bool,
+	force: bool,
+) -> Result<(), Crypt4GHError> {
 	// Prepare key files
 
 	let seckey = sk;
@@ -218,8 +221,6 @@ fn run_keygen(sk: PathBuf, pk: PathBuf, comment: Option<String>, nocrypt: bool, 
 		}
 	}
 
-	// Comment
-	let comment = comment;
 	let do_crypt = !nocrypt;
 	let seckey_display = PathBuf::from(&seckey);
 
@@ -227,7 +228,6 @@ fn run_keygen(sk: PathBuf, pk: PathBuf, comment: Option<String>, nocrypt: bool, 
 		if do_crypt {
 			prompt_password(format!("Passphrase for {}: ", seckey_display.display()))
 				.map_err(|e| Crypt4GHError::NoPassphrase(e.into()))
-	
 		} else {
 			Ok(String::new())
 		}
@@ -242,8 +242,7 @@ fn run() -> Result<(), Crypt4GHError> {
 	if std::env::var("RUST_LOG").is_err() {
 		if matches.verbose {
 			std::env::set_var("RUST_LOG", "trace");
-		}
-		else {
+		} else {
 			std::env::set_var("RUST_LOG", "warn");
 		}
 	}

@@ -1,6 +1,6 @@
 mod test_common;
 
-use std::{path::PathBuf, fs::File, io::Read};
+use std::{fs::File, io::Read, path::PathBuf};
 
 use crypt4gh::{keys::get_private_key, Keys};
 pub use test_common::*;
@@ -51,7 +51,7 @@ use testresult::TestResult;
 // }
 
 #[test]
-fn encrypt_decrypt_ssh() -> TestResult{
+fn encrypt_decrypt_ssh() -> TestResult {
 	// Init
 	let init = Cleanup::new();
 	pretty_env_logger::init();
@@ -67,7 +67,10 @@ fn encrypt_decrypt_ssh() -> TestResult{
 	let sender_pubkey = None;
 	let (range_start, range_span) = (0, None);
 
-	let seckey = get_private_key(PathBuf::from("tests/tempfiles/alice.sshkey"), Ok(ALICE_PASSPHRASE.to_string()))?;
+	let seckey = get_private_key(
+		PathBuf::from("tests/tempfiles/alice.sshkey"),
+		Ok(ALICE_PASSPHRASE.to_string()),
+	)?;
 
 	let keys = vec![Keys {
 		method: 0,
@@ -82,7 +85,7 @@ fn encrypt_decrypt_ssh() -> TestResult{
 		.arg("--sk")
 		.arg(BOB_SECKEY)
 		.arg("--recipient_pk")
-		.arg(&strip_prefix(ALICE_PUBKEY_SSH))
+		.arg(strip_prefix(ALICE_PUBKEY_SSH))
 		.pipe_in(&temp_file("random.10MB"))
 		.pipe_out(&temp_file("random.10MB.c4gh"))
 		.succeeds();
@@ -93,14 +96,7 @@ fn encrypt_decrypt_ssh() -> TestResult{
 	file.read_to_end(&mut out)?;
 	let mut buf_in = std::io::BufReader::new(&out[..]);
 	let mut buf = vec![];
-	crypt4gh::decrypt(
-		&keys,
-		&mut buf_in,
-		&mut buf,
-		range_start,
-		range_span,
-		&sender_pubkey,
-	)?;
+	crypt4gh::decrypt(&keys, &mut buf_in, &mut buf, range_start, range_span, &sender_pubkey)?;
 	std::fs::write(temp_file("random.10MB.received"), &buf)?;
 
 	// Compare

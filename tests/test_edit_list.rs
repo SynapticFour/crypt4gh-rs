@@ -3,12 +3,11 @@ mod test_common;
 
 use std::{fs::File, path::PathBuf};
 
-pub use test_common::*;
-use testresult::TestResult;
 use crypt4gh::keys::get_private_key;
 use crypt4gh::Keys;
 use std::io::Read;
-
+pub use test_common::*;
+use testresult::TestResult;
 
 const INPUT_EDIT_LIST: &str = "Let's have
  beers 
@@ -32,7 +31,7 @@ fn test_send_message_buried() -> TestResult {
 	);
 
 	// Bob encrypts a file for Alice, and tucks in an edit list. The skipped pieces are random data.
-	let mut file = File::create(&temp_file("message.bob.c4gh"))?;
+	let mut file = File::create(temp_file("message.bob.c4gh"))?;
 	edit_list_gen::generate(
 		&add_prefix(BOB_SECKEY),
 		&add_prefix(ALICE_PUBKEY),
@@ -44,7 +43,10 @@ fn test_send_message_buried() -> TestResult {
 	let sender_pubkey = None;
 	let (range_start, range_span) = (0, None);
 
-	let seckey = get_private_key(PathBuf::from("tests/testfiles/alice.sec"), Ok(ALICE_PASSPHRASE.to_string()))?;
+	let seckey = get_private_key(
+		PathBuf::from("tests/testfiles/alice.sec"),
+		Ok(ALICE_PASSPHRASE.to_string()),
+	)?;
 
 	let keys = vec![Keys {
 		method: 0,
@@ -61,16 +63,9 @@ fn test_send_message_buried() -> TestResult {
 
 	let mut buf_in = std::io::BufReader::new(&out[..]);
 	let mut buf = vec![];
-	
+
 	// Decrypt
-	crypt4gh::decrypt(
-		&keys,
-		&mut buf_in,
-		&mut buf,
-		range_start,
-		range_span,
-		&sender_pubkey,
-	)?;
+	crypt4gh::decrypt(&keys, &mut buf_in, &mut buf, range_start, range_span, &sender_pubkey)?;
 
 	// This CLI-only testing (integration tests) garble stdin/stdout which makes it very impractical to debug (with log::debug/log::info).
 	//
@@ -83,7 +78,7 @@ fn test_send_message_buried() -> TestResult {
 	// 	.pipe_out(&temp_file("message.alice"))
 	// 	.succeeds();
 
-	let mut bob = File::open(&temp_file("message.bob")).unwrap();
+	let mut bob = File::open(temp_file("message.bob")).unwrap();
 	let mut out_copy = vec![];
 	bob.read_to_end(&mut out_copy)?;
 	assert_eq!(buf, out_copy);

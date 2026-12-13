@@ -21,8 +21,7 @@
 	clippy::redundant_else
 )]
 
-use rand::{SeedableRng, RngCore, Rng};
-use rand_chacha;
+use rand::{Rng, RngCore, SeedableRng};
 
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -30,7 +29,7 @@ use std::io::{self, Read, Write};
 use header::DecryptedHeaderPackets;
 
 use chacha20poly1305::aead::Aead;
-use chacha20poly1305::{ self, ChaCha20Poly1305, Key, KeyInit, Nonce };
+use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
 use crate::error::Crypt4GHError;
 
@@ -45,6 +44,27 @@ pub mod kx;
 
 /// `Crypt4GH` Errors.
 pub mod error;
+
+/// Reads a little-endian `u32` from the first four bytes, the integer layout
+/// the Crypt4GH format uses. `None` if `bytes` is shorter.
+pub(crate) fn le_u32(bytes: &[u8]) -> Option<u32> {
+	Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
+}
+
+/// Reads a little-endian `u64` from the first eight bytes. `None` if `bytes` is shorter.
+pub(crate) fn le_u64(bytes: &[u8]) -> Option<u64> {
+	Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
+}
+
+/// Header packet length field minus its own four bytes.
+fn packet_body_length(length_buffer: [u8; 4]) -> Result<u32, Crypt4GHError> {
+	let length = u32::from_le_bytes(length_buffer);
+	length.checked_sub(4).ok_or_else(|| {
+		Crypt4GHError::ParseHeaderPacketLengthError(
+			format!("packet length {length} is shorter than its 4-byte length field").into(),
+		)
+	})
+}
 
 const CHUNK_SIZE: usize = 4096;
 
@@ -140,7 +160,7 @@ pub fn encrypt<R: Read, W: Write>(
 
 	let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
 	let session_key: [u8; 32] = rnd.gen();
-	
+
 	let header_bytes = encrypt_header(recipient_keys, &Some(session_key))?;
 
 	log::debug!("header length: {}", header_bytes.len());
@@ -161,24 +181,22 @@ pub fn encrypt<R: Read, W: Write>(
 			let segment_len = read_buffer.read(&mut segment)?;
 			if segment_len == 0 {
 				break;
-			}
-			else if segment_len < SEGMENT_SIZE {
+			} else if segment_len < SEGMENT_SIZE {
 				let (data, _) = segment.split_at(segment_len);
 				let nonce_bytes: [u8; 12] = rnd.gen();
 				let nonce = Nonce::from_slice(&nonce_bytes);
-					//.map_err(|_| Crypt4GHError::NoRandomNonce)?;
+				//.map_err(|_| Crypt4GHError::NoRandomNonce)?;
 				let key = Key::from_slice(&session_key);
 				//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(data, *nonce, &key)?;
+				let encrypted_data = encrypt_segment(data, *nonce, key)?;
 				write_buffer.write_all(&encrypted_data)?;
 				break;
-			}
-			else {
+			} else {
 				let nonce_bytes: [u8; 12] = rnd.gen();
 				let nonce = Nonce::from_slice(&nonce_bytes);
-					//.ok_or(Crypt4GHError::NoRandomNonce)?;
-				let key = Key::from_slice(&session_key);//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(&segment, *nonce, &key)?;
+				//.ok_or(Crypt4GHError::NoRandomNonce)?;
+				let key = Key::from_slice(&session_key); //.ok_or(Crypt4GHError::NoKey)?;
+				let encrypted_data = encrypt_segment(&segment, *nonce, key)?;
 				write_buffer.write_all(&encrypted_data)?;
 			}
 		},
@@ -191,10 +209,10 @@ pub fn encrypt<R: Read, W: Write>(
 					let (data, _) = segment.split_at(remaining_length);
 					let nonce_bytes: [u8; 12] = rnd.gen();
 					let nonce = Nonce::from_slice(&nonce_bytes);
-						//.ok_or(Crypt4GHError::NoRandomNonce)?;
+					//.ok_or(Crypt4GHError::NoRandomNonce)?;
 					let key = Key::from_slice(&session_key);
 					//.ok_or(Crypt4GHError::NoKey)?;
-					let encrypted_data = encrypt_segment(data, *nonce, &key)?;
+					let encrypted_data = encrypt_segment(data, *nonce, key)?;
 					write_buffer.write_all(&encrypted_data)?;
 					break;
 				}
@@ -204,20 +222,20 @@ pub fn encrypt<R: Read, W: Write>(
 					let (data, _) = segment.split_at(segment_len);
 					let nonce_bytes: [u8; 12] = rnd.gen();
 					let nonce = Nonce::from_slice(&nonce_bytes);
-						//.ok_or(Crypt4GHError::NoRandomNonce)?;
+					//.ok_or(Crypt4GHError::NoRandomNonce)?;
 					let key = Key::from_slice(&session_key);
 					//.ok_or(Crypt4GHError::NoKey)?;
-					let encrypted_data = encrypt_segment(data, *nonce, &key)?;
+					let encrypted_data = encrypt_segment(data, *nonce, key)?;
 					write_buffer.write_all(&encrypted_data)?;
 					break;
 				}
 
 				let nonce_bytes: [u8; 12] = rnd.gen();
 				let nonce = Nonce::from_slice(&nonce_bytes);
-					//.ok_or(Crypt4GHError::NoRandomNonce)?;
+				//.ok_or(Crypt4GHError::NoRandomNonce)?;
 				let key = Key::from_slice(&session_key);
 				//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(&segment, *nonce, &key)?;
+				let encrypted_data = encrypt_segment(&segment, *nonce, key)?;
 				write_buffer.write_all(&encrypted_data)?;
 
 				remaining_length -= segment_len;
@@ -237,15 +255,19 @@ pub fn encrypt_header(
 	session_key: &Option<[u8; 32]>,
 ) -> Result<Vec<u8>, Crypt4GHError> {
 	let encryption_method = 0;
-	
-	let session_key_or_new = session_key.map_or_else(|| {
-		let mut session_key = [0_u8; 32];
-		let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
 
-		rnd.try_fill_bytes(&mut session_key).map_err(|_| Crypt4GHError::NoRandomNonce)?; // TODO: Custom error for this
+	let session_key_or_new = session_key.map_or_else(
+		|| {
+			let mut session_key = [0_u8; 32];
+			let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
 
-		Ok::<_, Crypt4GHError>(session_key)
-	}, |value| { Ok(value)} )?;
+			rnd.try_fill_bytes(&mut session_key)
+				.map_err(|_| Crypt4GHError::NoRandomNonce)?; // TODO: Custom error for this
+
+			Ok::<_, Crypt4GHError>(session_key)
+		},
+		Ok,
+	)?;
 
 	let header_content = header::make_packet_data_enc(encryption_method, &session_key_or_new);
 	let header_packets = header::encrypt(&header_content, recipient_keys)?;
@@ -258,8 +280,10 @@ pub fn encrypt_header(
 /// Returns [ nonce + `encrypted_data` ].
 pub fn encrypt_segment(data: &[u8], nonce: Nonce, key: &Key) -> Result<Vec<u8>, Crypt4GHError> {
 	let cipher = ChaCha20Poly1305::new(key);
-	let ciphertext = cipher.encrypt(&nonce, data).map_err(|_| Crypt4GHError::NoSupportedEncryptionMethod)?;
-	Ok(vec![nonce.to_vec(), ciphertext].concat())
+	let ciphertext = cipher
+		.encrypt(&nonce, data)
+		.map_err(|_| Crypt4GHError::NoSupportedEncryptionMethod)?;
+	Ok([nonce.to_vec(), ciphertext].concat())
 }
 
 /// Reads from the `read_buffer` and writes the decrypted data to `write_buffer`.
@@ -301,9 +325,7 @@ pub fn decrypt<R: Read, W: Write>(
 			read_buffer
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = bincode::deserialize::<u32>(&length_buffer)
-				.map_err(|e| Crypt4GHError::ParseHeaderPacketLengthError(e))?;
-			let length = length - 4;
+			let length = packet_body_length(length_buffer)?;
 
 			// Get data
 			let mut encrypted_data = vec![0_u8; length as usize];
@@ -356,7 +378,11 @@ struct DecryptedBuffer<'a, W: Write> {
 }
 
 impl<'a, W: Write> DecryptedBuffer<'a, W> {
-	fn new(read_buffer: &'a mut impl Read, session_keys: Vec<Vec<u8>>, output: WriteInfo<'a, W>) -> Result<Self, Crypt4GHError> {
+	fn new(
+		read_buffer: &'a mut impl Read,
+		session_keys: Vec<Vec<u8>>,
+		output: WriteInfo<'a, W>,
+	) -> Result<Self, Crypt4GHError> {
 		let mut decryptor = Self {
 			read_buffer,
 			session_keys,
@@ -375,10 +401,10 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 		Ok(decryptor)
 	}
 
-	fn fetch(&mut self) -> Result<(), Crypt4GHError>{
+	fn fetch(&mut self) -> Result<(), Crypt4GHError> {
 		self.block += 1; //TODO: Why? Spec says that all must be 0-indexed?
 
-		self.buf.clear();//TODO: Needed????
+		self.buf.clear(); //TODO: Needed????
 
 		//log::debug!("fetch()'s fetching block idx: {}", self.block);
 
@@ -387,7 +413,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 			.take(CIPHER_SEGMENT_SIZE as u64)
 			.read_to_end(&mut self.buf)?;
 
-		log::debug!("fetch()'s fetched block: {:?}", &self.buf);
+		log::debug!("fetch()'s fetched block: {:?}", self.buf);
 
 		self.is_decrypted = false;
 
@@ -397,7 +423,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 	fn decrypt(&mut self) -> Result<(), Crypt4GHError> {
 		// Decrypts its buffer
 		if !self.is_decrypted {
-			log::debug!("Decrypting block({:?}): {:?}", self.buf.len(), &self.buf);
+			log::debug!("Decrypting block({:?}): {:?}", self.buf.len(), self.buf);
 			self.buf = decrypt_block(&self.buf, &self.session_keys)?;
 			self.is_decrypted = true;
 		}
@@ -405,9 +431,9 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 	}
 
 	fn skip(&mut self, size: usize) -> Result<(), Crypt4GHError> {
-		if size <= 0 {
+		if size == 0 {
 			//return Err(Crypt4GHError::NotEnoughInput(size, self.buf.len()));
-			return Err(Crypt4GHError::SkipZeroBytes)
+			return Err(Crypt4GHError::SkipZeroBytes);
 		}
 		// assert!(size > 0, "You shouldn't skip 0 bytes");
 		log::debug!("Skipping {} bytes | Buffer size: {}", size, self.buf.len());
@@ -423,8 +449,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 				remaining_size -= SEGMENT_SIZE;
 
 				log::debug!("skip()'s skipping a whole segment, remaining size: {}", remaining_size);
-			}
-			else {
+			} else {
 				if (self.index + remaining_size) > SEGMENT_SIZE {
 					self.fetch()?;
 				}
@@ -443,9 +468,9 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 	}
 
 	fn read(&mut self, size: usize) -> Result<usize, Crypt4GHError> {
-		if size <= 0 {
+		if size == 0 {
 			//return Err(Crypt4GHError::NotEnoughInput(size, self.buf.len()));
-			return Err(Crypt4GHError::SkipZeroBytes)
+			return Err(Crypt4GHError::SkipZeroBytes);
 		}
 
 		// assert!(size > 0, "You shouldn't read 0 bytes");
@@ -460,8 +485,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 
 			// Process
 			self.decrypt()?;
-			self.output
-				.write_all(&self.buf[self.index..self.index + n_bytes])?;
+			self.output.write_all(&self.buf[self.index..self.index + n_bytes])?;
 
 			// Advance
 			self.index = (self.index + n_bytes) % self.buf.len();
@@ -510,8 +534,7 @@ pub fn body_decrypt_parts<W: Write>(
 				log::debug!("body_decrypt_parts()'s edit_length from edit list: {}", edit_length);
 				decrypted.skip(edit_length as usize)?;
 			}
-		}
-		else {
+		} else {
 			decrypted.read(edit_length as usize)?;
 		}
 		skip = !skip;
@@ -565,7 +588,7 @@ pub fn body_decrypt<W: Write>(
 			break;
 		}
 
-		log::debug!("body_decrypt()'s fetched block: {:#?}", &chunk);
+		log::debug!("body_decrypt()'s fetched block: {:#?}", chunk);
 		let segment = decrypt_block(&chunk, session_keys)?;
 		output
 			.write_all(&segment)
@@ -583,21 +606,23 @@ pub fn body_decrypt<W: Write>(
 fn decrypt_block(ciphersegment: &[u8], session_keys: &[Vec<u8>]) -> Result<Vec<u8>, Crypt4GHError> {
 	//log::debug!("Decrypt_block()'s the cyphersegment is: {:#?}", ciphersegment);
 	let (nonce_slice, data) = ciphersegment.split_at(12);
-    let nonce_bytes: [u8; 12] = nonce_slice
-        .try_into()
-        .map_err(|_| Crypt4GHError::UnableToWrapNonce)?;
+	let nonce_bytes: [u8; 12] = nonce_slice.try_into().map_err(|_| Crypt4GHError::UnableToWrapNonce)?;
 
-	session_keys.iter()
+	session_keys
+		.iter()
 		.find_map(|key| {
-			let key = Key::from_slice(&key);
-			let key = chacha20poly1305::ChaCha20Poly1305::new(&key);
+			let key = Key::from_slice(key);
+			let key = chacha20poly1305::ChaCha20Poly1305::new(key);
 			let nonce = Nonce::from_slice(&nonce_bytes);
 
-			let out = key.decrypt(&nonce, data);
+			let out = key.decrypt(nonce, data);
 			//log::debug!("decrypt_block()'s out: {:#?}", out);
 			out.ok()
 		})
-		.ok_or(Crypt4GHError::UnableToDecryptBlock(ciphersegment.to_vec(), "error decrypting block".to_string()))
+		.ok_or(Crypt4GHError::UnableToDecryptBlock(
+			ciphersegment.to_vec(),
+			"error decrypting block".to_string(),
+		))
 }
 
 /// Reads from the `read_buffer` and writes the reencrypted data to `write_buffer`.
@@ -628,9 +653,7 @@ pub fn reencrypt<R: Read, W: Write>(
 			read_buffer
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = bincode::deserialize::<u32>(&length_buffer)
-				.map_err(|e| Crypt4GHError::ParseHeaderPacketLengthError(e))?;
-			let length = length - 4;
+			let length = packet_body_length(length_buffer)?;
 
 			// Get data
 			let mut encrypted_data = vec![0_u8; length as usize];
@@ -690,9 +713,7 @@ pub fn rearrange<R: Read, W: Write>(
 			read_buffer
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = bincode::deserialize::<u32>(&length_buffer)
-				.map_err(|e| Crypt4GHError::ParseHeaderPacketLengthError(e))?;
-			let length = length - 4;
+			let length = packet_body_length(length_buffer)?;
 
 			// Get data
 			let mut encrypted_data = vec![0_u8; length as usize];
