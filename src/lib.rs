@@ -22,7 +22,6 @@
 )]
 
 use rand::{Rng, RngCore, SeedableRng};
-use rand_chacha;
 
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -168,7 +167,7 @@ pub fn encrypt<R: Read, W: Write>(
 				//.map_err(|_| Crypt4GHError::NoRandomNonce)?;
 				let key = Key::from_slice(&session_key);
 				//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(data, *nonce, &key)?;
+				let encrypted_data = encrypt_segment(data, *nonce, key)?;
 				write_buffer.write_all(&encrypted_data)?;
 				break;
 			} else {
@@ -176,7 +175,7 @@ pub fn encrypt<R: Read, W: Write>(
 				let nonce = Nonce::from_slice(&nonce_bytes);
 				//.ok_or(Crypt4GHError::NoRandomNonce)?;
 				let key = Key::from_slice(&session_key); //.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(&segment, *nonce, &key)?;
+				let encrypted_data = encrypt_segment(&segment, *nonce, key)?;
 				write_buffer.write_all(&encrypted_data)?;
 			}
 		},
@@ -192,7 +191,7 @@ pub fn encrypt<R: Read, W: Write>(
 					//.ok_or(Crypt4GHError::NoRandomNonce)?;
 					let key = Key::from_slice(&session_key);
 					//.ok_or(Crypt4GHError::NoKey)?;
-					let encrypted_data = encrypt_segment(data, *nonce, &key)?;
+					let encrypted_data = encrypt_segment(data, *nonce, key)?;
 					write_buffer.write_all(&encrypted_data)?;
 					break;
 				}
@@ -205,7 +204,7 @@ pub fn encrypt<R: Read, W: Write>(
 					//.ok_or(Crypt4GHError::NoRandomNonce)?;
 					let key = Key::from_slice(&session_key);
 					//.ok_or(Crypt4GHError::NoKey)?;
-					let encrypted_data = encrypt_segment(data, *nonce, &key)?;
+					let encrypted_data = encrypt_segment(data, *nonce, key)?;
 					write_buffer.write_all(&encrypted_data)?;
 					break;
 				}
@@ -215,7 +214,7 @@ pub fn encrypt<R: Read, W: Write>(
 				//.ok_or(Crypt4GHError::NoRandomNonce)?;
 				let key = Key::from_slice(&session_key);
 				//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(&segment, *nonce, &key)?;
+				let encrypted_data = encrypt_segment(&segment, *nonce, key)?;
 				write_buffer.write_all(&encrypted_data)?;
 
 				remaining_length -= segment_len;
@@ -246,7 +245,7 @@ pub fn encrypt_header(
 
 			Ok::<_, Crypt4GHError>(session_key)
 		},
-		|value| Ok(value),
+		Ok,
 	)?;
 
 	let header_content = header::make_packet_data_enc(encryption_method, &session_key_or_new);
@@ -263,7 +262,7 @@ pub fn encrypt_segment(data: &[u8], nonce: Nonce, key: &Key) -> Result<Vec<u8>, 
 	let ciphertext = cipher
 		.encrypt(&nonce, data)
 		.map_err(|_| Crypt4GHError::NoSupportedEncryptionMethod)?;
-	Ok(vec![nonce.to_vec(), ciphertext].concat())
+	Ok([nonce.to_vec(), ciphertext].concat())
 }
 
 /// Reads from the `read_buffer` and writes the decrypted data to `write_buffer`.
@@ -395,7 +394,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 			.take(CIPHER_SEGMENT_SIZE as u64)
 			.read_to_end(&mut self.buf)?;
 
-		log::debug!("fetch()'s fetched block: {:?}", &self.buf);
+		log::debug!("fetch()'s fetched block: {:?}", self.buf);
 
 		self.is_decrypted = false;
 
@@ -405,7 +404,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 	fn decrypt(&mut self) -> Result<(), Crypt4GHError> {
 		// Decrypts its buffer
 		if !self.is_decrypted {
-			log::debug!("Decrypting block({:?}): {:?}", self.buf.len(), &self.buf);
+			log::debug!("Decrypting block({:?}): {:?}", self.buf.len(), self.buf);
 			self.buf = decrypt_block(&self.buf, &self.session_keys)?;
 			self.is_decrypted = true;
 		}
@@ -413,7 +412,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 	}
 
 	fn skip(&mut self, size: usize) -> Result<(), Crypt4GHError> {
-		if size <= 0 {
+		if size == 0 {
 			//return Err(Crypt4GHError::NotEnoughInput(size, self.buf.len()));
 			return Err(Crypt4GHError::SkipZeroBytes);
 		}
@@ -450,7 +449,7 @@ impl<'a, W: Write> DecryptedBuffer<'a, W> {
 	}
 
 	fn read(&mut self, size: usize) -> Result<usize, Crypt4GHError> {
-		if size <= 0 {
+		if size == 0 {
 			//return Err(Crypt4GHError::NotEnoughInput(size, self.buf.len()));
 			return Err(Crypt4GHError::SkipZeroBytes);
 		}
@@ -570,7 +569,7 @@ pub fn body_decrypt<W: Write>(
 			break;
 		}
 
-		log::debug!("body_decrypt()'s fetched block: {:#?}", &chunk);
+		log::debug!("body_decrypt()'s fetched block: {:#?}", chunk);
 		let segment = decrypt_block(&chunk, session_keys)?;
 		output
 			.write_all(&segment)
@@ -593,11 +592,11 @@ fn decrypt_block(ciphersegment: &[u8], session_keys: &[Vec<u8>]) -> Result<Vec<u
 	session_keys
 		.iter()
 		.find_map(|key| {
-			let key = Key::from_slice(&key);
-			let key = chacha20poly1305::ChaCha20Poly1305::new(&key);
+			let key = Key::from_slice(key);
+			let key = chacha20poly1305::ChaCha20Poly1305::new(key);
 			let nonce = Nonce::from_slice(&nonce_bytes);
 
-			let out = key.decrypt(&nonce, data);
+			let out = key.decrypt(nonce, data);
 			//log::debug!("decrypt_block()'s out: {:#?}", out);
 			out.ok()
 		})

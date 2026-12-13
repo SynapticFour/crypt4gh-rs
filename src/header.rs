@@ -50,7 +50,7 @@ pub struct HeaderInfo {
 
 /// Constructs an encrypted data packet
 pub fn make_packet_data_enc(encryption_method: usize, session_key: &[u8; 32]) -> Vec<u8> {
-	vec![
+	[
 		bincode::serialize(&HeaderPacketType::DataEnc).expect("Unable to serialize packet type"),
 		(encryption_method as u32).to_le_bytes().to_vec(),
 		session_key.to_vec(),
@@ -60,7 +60,7 @@ pub fn make_packet_data_enc(encryption_method: usize, session_key: &[u8; 32]) ->
 
 /// Constructs an edit list packet
 pub fn make_packet_data_edit_list(edit_list: Vec<usize>) -> Vec<u8> {
-	vec![
+	[
 		bincode::serialize(&HeaderPacketType::EditList).unwrap(),
 		(edit_list.len() as u32).to_le_bytes().to_vec(),
 		edit_list
@@ -94,7 +94,7 @@ fn encrypt_x25519_chacha20_poly1305(
 
 	let keypair = Keypair::from(server_sk);
 	let server_session_keys = keypair.session_keys_from(&client_pk);
-	let shared_key = GenericArray::<u8, U32>::from_slice(&server_session_keys.rx.as_ref().as_slice());
+	let shared_key = GenericArray::<u8, U32>::from_slice(server_session_keys.rx.as_ref().as_slice());
 
 	let cipher = ChaCha20Poly1305::new(shared_key);
 
@@ -102,7 +102,7 @@ fn encrypt_x25519_chacha20_poly1305(
 		.encrypt(&nonce, data)
 		.map_err(|err| Crypt4GHError::UnableToEncryptPacket(err.to_string()))?;
 
-	Ok(vec![pubkey.as_ref(), nonce.as_slice(), ciphertext.as_slice()].concat())
+	Ok([pubkey.as_ref(), nonce.as_slice(), ciphertext.as_slice()].concat())
 }
 
 /// Computes the encrypted part, using all keys
@@ -117,7 +117,7 @@ pub fn encrypt(packet: &[u8], keys: &HashSet<Keys>) -> Result<Vec<Vec<u8>>, Cryp
 		.filter(|key| key.method == 0)
 		.map(
 			|key| match encrypt_x25519_chacha20_poly1305(packet, &key.privkey, &key.recipient_pubkey) {
-				Ok(session_key) => Ok(vec![u32::from(key.method).to_le_bytes().to_vec(), session_key].concat()),
+				Ok(session_key) => Ok([u32::from(key.method).to_le_bytes().to_vec(), session_key].concat()),
 				Err(e) => Err(e),
 			},
 		)
@@ -129,13 +129,13 @@ pub fn encrypt(packet: &[u8], keys: &HashSet<Keys>) -> Result<Vec<Vec<u8>>, Cryp
 /// Returns [ Magic "crypt4gh" + version + packet count + header packets... ] serialized.
 pub fn serialize(packets: Vec<Vec<u8>>) -> Vec<u8> {
 	log::info!("Serializing the header ({} packets)", packets.len());
-	vec![
+	[
 		MAGIC_NUMBER.to_vec(),
-		(VERSION as u32).to_le_bytes().to_vec(),
+		{ VERSION }.to_le_bytes().to_vec(),
 		(packets.len() as u32).to_le_bytes().to_vec(),
 		packets
 			.into_iter()
-			.flat_map(|packet| vec![((packet.len() + 4) as u32).to_le_bytes().to_vec(), packet].concat())
+			.flat_map(|packet| [((packet.len() + 4) as u32).to_le_bytes().to_vec(), packet].concat())
 			.collect::<Vec<u8>>(),
 	]
 	.concat()
@@ -207,16 +207,16 @@ fn decrypt_x25519_chacha20_poly1305(
 
 	let keypair = Keypair::from(client_sk);
 	let client_session_keys = keypair.session_keys_to(&server_pk);
-	let shared_key = GenericArray::<u8, U32>::from_slice(&client_session_keys.tx.as_ref().as_slice());
+	let shared_key = GenericArray::<u8, U32>::from_slice(client_session_keys.tx.as_ref().as_slice());
 
 	let cipher = ChaCha20Poly1305::new(shared_key);
 
 	log::debug!("    peer pubkey: {:02x?}", peer_pubkey);
-	log::debug!("    nonce: {:02x?}", &nonce);
+	log::debug!("    nonce: {:02x?}", nonce);
 	log::debug!("    encrypted data ({}): {:02x?}", packet_data.len(), packet_data);
 
 	let plaintext = cipher
-		.decrypt(&nonce, packet_data)
+		.decrypt(nonce, packet_data)
 		.map_err(|err| Crypt4GHError::UnableToDecryptBlock(packet_data.to_vec(), err.to_string()))?;
 
 	Ok(plaintext)
@@ -441,7 +441,7 @@ pub fn rearrange<'a>(
 
 	let mut packets = data_enc_packets
 		.into_iter()
-		.map(|packet| vec![bincode::serialize(&HeaderPacketType::DataEnc).unwrap(), packet].concat())
+		.map(|packet| [bincode::serialize(&HeaderPacketType::DataEnc).unwrap(), packet].concat())
 		.collect::<Vec<Vec<u8>>>();
 
 	packets.push(edit_packet);

@@ -65,15 +65,13 @@ fn read_lines(filename: &PathBuf) -> Result<Vec<String>, Crypt4GHError>
 where
 {
 	let file = File::open(filename)?;
-	Ok(BufReader::new(file)
-		.lines()
-		.filter_map(std::result::Result::ok)
-		.collect())
+	// A read error is an error, not a shorter key file.
+	Ok(BufReader::new(file).lines().collect::<Result<Vec<_>, _>>()?)
 }
 
 fn load_from_pem(filepath: &PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 	// Read lines
-	let lines = read_lines(&filepath).map_err(|e| Crypt4GHError::ReadLinesError(filepath.to_owned(), Box::new(e)))?;
+	let lines = read_lines(filepath).map_err(|e| Crypt4GHError::ReadLinesError(filepath.to_owned(), Box::new(e)))?;
 
 	// Check format
 	if lines.len() < 3 {
@@ -86,7 +84,7 @@ fn load_from_pem(filepath: &PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 
 	// Decode with base64
 	general_purpose::STANDARD
-		.decode(&lines[1..lines.len() - 1].join(""))
+		.decode(lines[1..lines.len() - 1].join(""))
 		.map_err(move |e| Crypt4GHError::BadBase64Error(e.into()))
 }
 
@@ -331,7 +329,7 @@ fn decipher(ciphername: &str, data: &[u8], private_ciphertext: &[u8]) -> Result<
 		)));
 	}
 
-	if (private_ciphertext.len() % block_size(ciphername)?) != 0 {
+	if !private_ciphertext.len().is_multiple_of(block_size(ciphername)?) {
 		return Err(Crypt4GHError::InvalidData(String::from(
 			"Ciphertext does not match target cipher block size",
 		)));
@@ -371,7 +369,7 @@ fn decipher(ciphername: &str, data: &[u8], private_ciphertext: &[u8]) -> Result<
 			type Aes256Ctr = ctr::Ctr128BE<aes::Aes256Enc>;
 			let mut cipher = Aes256Ctr::new(key.into(), iv_ga);
 			cipher
-				.apply_keystream_b2b(&reader, &mut writer.get_mut())
+				.apply_keystream_b2b(&reader, writer.get_mut())
 				.map_err(|_| Crypt4GHError::BadCiphername(String::from("aes256-ctr")))?
 		},
 		"aes128-cbc" => {
@@ -458,7 +456,7 @@ pub fn get_private_key(key_path: PathBuf, passphrase: Result<String, Crypt4GHErr
 			.read_exact(&mut [0_u8; SSH_MAGIC_WORD.len()])
 			.map_err(|e| Crypt4GHError::ReadMagicWord(e.into()))?;
 		let (seckey, pubkey) = parse_ssh_private_key(stream, passphrase)?;
-		Ok(vec![seckey, pubkey].concat())
+		Ok([seckey, pubkey].concat())
 	} else {
 		Err(Crypt4GHError::InvalidKeyFormat)
 	}
@@ -474,7 +472,7 @@ pub fn get_public_key(key_path: PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 		Ok(lines_vec) => {
 			// Empty key
 			if lines_vec.is_empty() {
-				Err(Crypt4GHError::EmptyPublicKey(key_path.into()))
+				Err(Crypt4GHError::EmptyPublicKey(key_path))
 			}
 			// CRYPT4GH key
 			else if lines_vec[0].contains("CRYPT4GH") {
@@ -562,7 +560,7 @@ pub fn generate_private_key() -> Result<Vec<u8>, Crypt4GHError> {
 	let seckey = ChaCha20Poly1305::generate_key(OsRng).to_vec();
 	let pubkey = get_public_key_from_private_key(&seckey)?;
 	assert_eq!(seckey.len(), pubkey.len());
-	Ok(vec![seckey, pubkey].concat())
+	Ok([seckey, pubkey].concat())
 }
 
 /// Generates a pair of `Crypt4GH` keys.
@@ -579,11 +577,9 @@ pub fn generate_keys(
 ) -> Result<(), Crypt4GHError> {
 	let skpk = generate_private_key()?;
 
-	// Public key permissions (read & write)
+	// set_readonly(false) used to follow here; on Unix it makes the file
+	// world-writable. The default permissions of File::create are kept.
 	let mut pk_file = File::create(pubkey).expect("Unable to create public key file");
-	let mut permissions = pk_file.metadata().unwrap().permissions();
-	permissions.set_readonly(false);
-	pk_file.set_permissions(permissions).unwrap();
 
 	// Write public key
 	let (sk, pk) = skpk.split_at(32);
@@ -615,13 +611,13 @@ pub fn generate_keys(
 
 fn encode_string_c4gh(s: Option<&[u8]>) -> Vec<u8> {
 	let string = s.unwrap_or(b"none");
-	vec![(string.len() as u16).to_be_bytes().to_vec(), string.to_vec()].concat()
+	[(string.len() as u16).to_be_bytes().to_vec(), string.to_vec()].concat()
 }
 
 fn encode_private_key(skpk: &[u8], passphrase: &str, comment: Option<String>) -> Result<Vec<u8>, Crypt4GHError> {
 	Ok(if passphrase.is_empty() {
 		log::warn!("The private key is not encrypted");
-		vec![
+		[
 			C4GH_MAGIC_WORD.to_vec(),
 			encode_string_c4gh(None), // KDF = None
 			encode_string_c4gh(None), // Cipher = None
@@ -649,8 +645,8 @@ fn encode_private_key(skpk: &[u8], passphrase: &str, comment: Option<String>) ->
 		// let nonce = ChaCha20Poly1305::generate_nonce(OsRng);
 		let key = chacha20poly1305::Key::from_slice(&derived_key);
 
-		let encrypted_key = ChaCha20Poly1305::new(&key)
-			.encrypt(&nonce_array, skpk)
+		let encrypted_key = ChaCha20Poly1305::new(key)
+			.encrypt(nonce_array, skpk)
 			.map_err(|_| Crypt4GHError::BadKey)?;
 
 		let encrypted_key_ga = GenericArray::<u8, U48>::from_slice(encrypted_key.as_slice());
@@ -658,14 +654,12 @@ fn encode_private_key(skpk: &[u8], passphrase: &str, comment: Option<String>) ->
 		log::debug!("Salt: {:02x?}", salt);
 		// log::debug!("Nonce: {:02x?}", nonce);
 
-		vec![
+		[
 			C4GH_MAGIC_WORD.to_vec(),
 			encode_string_c4gh(Some(kdfname.as_bytes())),
-			encode_string_c4gh(Some(
-				&vec![(rounds as u32).to_be_bytes().to_vec(), salt.to_vec()].concat(),
-			)),
+			encode_string_c4gh(Some(&[{ rounds }.to_be_bytes().to_vec(), salt.to_vec()].concat())),
 			encode_string_c4gh(Some(b"chacha20_poly1305")),
-			encode_string_c4gh(Some(&vec![nonce_array.to_vec(), encrypted_key_ga.to_vec()].concat())),
+			encode_string_c4gh(Some(&[nonce_array.to_vec(), encrypted_key_ga.to_vec()].concat())),
 			match comment {
 				Some(c) => encode_string_c4gh(Some(c.as_bytes())),
 				None => [].to_vec(),

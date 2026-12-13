@@ -221,8 +221,6 @@ fn run_keygen(
 		}
 	}
 
-	// Comment
-	let comment = comment;
 	let do_crypt = !nocrypt;
 	let seckey_display = PathBuf::from(&seckey);
 

@@ -31,7 +31,7 @@ fn test_send_message_buried() -> TestResult {
 	);
 
 	// Bob encrypts a file for Alice, and tucks in an edit list. The skipped pieces are random data.
-	let mut file = File::create(&temp_file("message.bob.c4gh"))?;
+	let mut file = File::create(temp_file("message.bob.c4gh"))?;
 	edit_list_gen::generate(
 		&add_prefix(BOB_SECKEY),
 		&add_prefix(ALICE_PUBKEY),
@@ -78,7 +78,7 @@ fn test_send_message_buried() -> TestResult {
 	// 	.pipe_out(&temp_file("message.alice"))
 	// 	.succeeds();
 
-	let mut bob = File::open(&temp_file("message.bob")).unwrap();
+	let mut bob = File::open(temp_file("message.bob")).unwrap();
 	let mut out_copy = vec![];
 	bob.read_to_end(&mut out_copy)?;
 	assert_eq!(buf, out_copy);

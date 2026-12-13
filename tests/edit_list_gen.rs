@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use chacha20poly1305::{self, Key, Nonce};
 use crypt4gh::error::Crypt4GHError;
 use rand::{Rng, SeedableRng};
-use rand_chacha;
 
 pub fn generate(
 	sk: &str,
@@ -90,7 +89,7 @@ pub fn generate(
 		let nonce = Nonce::from_slice(&random_buf);
 		let key = Key::from_slice(&session_key);
 
-		let encrypted_segment = crypt4gh::encrypt_segment(segment, *nonce, &key)?;
+		let encrypted_segment = crypt4gh::encrypt_segment(segment, *nonce, key)?;
 		outfile.write_all(&encrypted_segment)?;
 	}
 

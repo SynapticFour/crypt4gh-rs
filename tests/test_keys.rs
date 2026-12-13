@@ -85,7 +85,7 @@ fn encrypt_decrypt_ssh() -> TestResult {
 		.arg("--sk")
 		.arg(BOB_SECKEY)
 		.arg("--recipient_pk")
-		.arg(&strip_prefix(ALICE_PUBKEY_SSH))
+		.arg(strip_prefix(ALICE_PUBKEY_SSH))
 		.pipe_in(&temp_file("random.10MB"))
 		.pipe_out(&temp_file("random.10MB.c4gh"))
 		.succeeds();
