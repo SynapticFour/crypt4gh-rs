@@ -62,10 +62,11 @@ newer tag exists it rewrites the pin with [`scripts/bump-consumer.sh`](scripts/b
 updates `Cargo.lock`, runs the product's own verification command and opens a pull request
 `Move crypt4gh-rs to v0.4.1-s4.N`. Untagged commits on `main` are never picked up.
 
-The products' repositories must allow GitHub Actions to create pull requests (Settings → Actions →
-General → Workflow permissions). Pull requests opened with `GITHUB_TOKEN` do not start the
-product's `pull_request` CI; the verification step covers that, or pass a GitHub App token as the
-`token` secret.
+Each product repository must allow GitHub Actions to create pull requests: in that repository,
+Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve
+pull requests". SynapticFour is a personal account, so this is set per repository, not once for the
+account. Pull requests opened with `GITHUB_TOKEN` do not start the product's `pull_request` CI; the
+verification step covers that, or pass a GitHub App token as the `token` secret.
 
 Report security issues as described in [SECURITY.md](SECURITY.md).
 

@@ -15,8 +15,10 @@
 #       with:
 #         verify: cargo test --locked --workspace
 #
-# The consumer repository (or the organisation) must allow GitHub Actions to
-# create pull requests: Settings > Actions > General > Workflow permissions.
+# Each consumer repository must allow GitHub Actions to create pull requests:
+# in the repository, Settings > Actions > General > Workflow permissions >
+# "Allow GitHub Actions to create and approve pull requests". SynapticFour is a
+# personal account, so there is no account-wide switch; set it per repository.
 #
 # Pull requests opened with GITHUB_TOKEN do not start the consumer's
 # pull_request workflows, which is why `verify` runs here before the PR is
@@ -131,6 +133,6 @@ jobs:
             "Only \`Cargo.toml\` and \`Cargo.lock\` change. Opened by the crypt4gh-rs bump workflow; if this PR was opened with GITHUB_TOKEN, the repository's pull_request CI did not start on its own.")
           if ! gh pr create --base "${{ github.event.repository.default_branch }}" --head "${BRANCH}" \
               --title "Move crypt4gh-rs to ${TAG}" --body "${body}"; then
-            echo "::error::Could not open the PR. Allow GitHub Actions to create pull requests (Settings > Actions > General > Workflow permissions) or pass a token. Branch ${BRANCH} is pushed."
+            echo "::error::Could not open the PR. In this repository, enable Settings > Actions > General > Workflow permissions > 'Allow GitHub Actions to create and approve pull requests', or pass a token. Branch ${BRANCH} is pushed."
             exit 1
           fi
