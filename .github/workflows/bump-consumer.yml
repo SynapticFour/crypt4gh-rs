@@ -34,7 +34,7 @@ on:
         type: string
         default: cargo test --locked --workspace
       setup:
-        description: Optional shell commands before verify, for example checking out a sibling repository.
+        description: Optional shell commands run before the pin is applied (cargo resolves path dependencies then), for example checking out a sibling repository.
         type: string
         default: ""
       tag-pattern:
@@ -90,13 +90,13 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Apply the new pin
-        if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false'
-        run: .crypt4gh-rs-tools/scripts/bump-consumer.sh apply "${{ steps.plan.outputs.rev }}"
-
       - name: Setup
         if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false' && inputs.setup != ''
         run: ${{ inputs.setup }}
+
+      - name: Apply the new pin
+        if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false'
+        run: .crypt4gh-rs-tools/scripts/bump-consumer.sh apply "${{ steps.plan.outputs.rev }}"
 
       - name: Verify
         if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false'
