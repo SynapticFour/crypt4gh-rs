@@ -13,3 +13,6 @@ tests/testfiles/*.pub
 .DS_Store
 .vscode/
 utils/
+
+# Integration test scratch space
+tests/tempfiles/

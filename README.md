@@ -1,130 +1,61 @@
-# crypt4gh-rust
+# crypt4gh-rs
 
-[![Crates.io](https://img.shields.io/crates/v/crypt4gh)](https://crates.io/crates/crypt4gh)
-[![Docs.rs](https://docs.rs/crypt4gh/badge.svg)](https://docs.rs/crypt4gh/latest/crypt4gh)
-[![codecov](https://codecov.io/gh/EGA-archive/Crypt4gh-rust/branch/main/graph/badge.svg?token=MS2512UglC)](https://codecov.io/gh/EGA-archive/Crypt4gh-rust)
-![GitHub](https://img.shields.io/github/license/EGA-archive/crypt4gh-rust)
+The [Crypt4GH](https://www.ga4gh.org/news_item/crypt4gh-a-secure-method-for-sharing-human-genetic-data/)
+format library that Synaptic Four products share. It is a fork of
+[EGA-archive/crypt4gh-rust](https://github.com/EGA-archive/crypt4gh-rust) `main` (the RustCrypto
+port; no libsodium, no `rust-crypto`) with security and correctness fixes. Apache-2.0, like upstream.
 
-Rust implementation for the Crypt4GH encryption format.
+The crate keeps the name `crypt4gh` and the version string `0.4.1`, so a workspace can replace the
+crates.io release everywhere in its dependency graph, including inside other crates, with one
+`[patch.crates-io]` entry. The crates.io name belongs to EGA; this repository is not published there.
 
-## CLI
+## Using it
 
-### Installation
-
-#### From source
-
-> Requirements: [Rust](https://www.rust-lang.org/tools/install)
-
-```sh
-cargo install crypt4gh
-```
-
-#### Binaries
-
-In the [releases page](https://github.com/EGA-archive/crypt4gh-rust/releases/latest), You can find compiled binaries for:
-
--   [Linux (x86_64-unknown-linux-gnu)](https://github.com/EGA-archive/crypt4gh-rust/releases/latest/download/Linux.zip)
--   [OS X (x86_64-apple-darwin)](https://github.com/EGA-archive/crypt4gh-rust/releases/latest/download/macOS.zip)
--   [Windows (x86_64-pc-windows-msvc)](https://github.com/EGA-archive/crypt4gh-rust/releases/latest/download/Windows.zip)
-
-### Usage
-
-```text
-Utility for the cryptographic GA4GH standard, reading from stdin and outputting to stdout.
-
-USAGE:
-    crypt4gh [FLAGS] [SUBCOMMAND]
-
-FLAGS:
-    -h, --help       Prints help information
-    -v, --verbose    Sets the level of verbosity
-    -V, --version    Prints version information
-
-SUBCOMMANDS:
-    decrypt      Decrypts the input using your secret key and the (optional) public key of the sender.
-    encrypt      Encrypts the input using your (optional) secret key and the public key of the recipient.
-    help         Prints this message or the help of the given subcommand(s)
-    keygen       Utility to create Crypt4GH-formatted keys.
-    rearrange    Rearranges the input according to the edit list packet.
-    reencrypt    Decrypts the input using your (optional) secret key and then it reencrypts it using the
-                 public key of the recipient.
-```
-
-### Example
-
-Alice and Bob generate both a pair of public/private keys.
-
-```sh
-crypt4gh keygen --sk alice.sec --pk alice.pub
-crypt4gh keygen --sk bob.sec --pk bob.pub
-```
-
-Bob encrypts a file for Alice:
-
-```sh
-crypt4gh encrypt --sk bob.sec --recipient_pk alice.pub < file > file.c4gh
-```
-
-Alice decrypts the encrypted file:
-
-```sh
-crypt4gh decrypt --sk alice.sec < file.c4gh
-```
-
-## Library
-
-### Library installation
-
-Add this to your `Cargo.toml`:
+In the workspace root `Cargo.toml`, pin a tagged revision:
 
 ```toml
-[dependencies]
-crypt4gh = "0.4.0"
+[patch.crates-io]
+crypt4gh = { git = "https://github.com/SynapticFour/crypt4gh-rs", rev = "<commit of the tag>" }
 ```
 
-### Usage (in Rust)
+Depend on it as usual (`crypt4gh = "0.4"`). If the workspace uses `cargo deny` with
+`unknown-git = "deny"`, add `https://github.com/SynapticFour/crypt4gh-rs` to `allow-git`.
 
-Use the exposed functions:
+The library does not compile the command-line tool's dependencies. The `crypt4gh` binary needs
+`--features bin`.
 
-```rust
-pub fn encrypt<R: Read, W: Write>(
-    recipient_keys: &HashSet<Keys>,
-    read_buffer: &mut R,
-    write_buffer: &mut W,
-    range_start: usize,
-    range_span: Option<usize>
-) -> Result<()>
+## Changes from upstream
 
-pub fn decrypt<R: Read, W: Write>(
-    keys: Vec<Keys>,
-    read_buffer: &mut R,
-    write_buffer: &mut W,
-    range_start: usize,
-    range_span: Option<usize>,
-    sender_pubkey: Option<Vec<u8>>,
-) -> Result<()>
+Listed with reasons in [docs/CHANGES-FROM-UPSTREAM.md](docs/CHANGES-FROM-UPSTREAM.md) and
+[NOTICE](NOTICE). In short:
 
-pub fn reencrypt<R: Read, W: Write>(
-    keys: Vec<Keys>,
-    recipient_keys: HashSet<Keys>,
-    read_buffer: &mut R,
-    write_buffer: &mut W,
-    trim: bool,
-) -> Result<()>
+- a fresh random nonce for every data segment (upstream reused one nonce for the whole file, which
+  breaks ChaCha20-Poly1305);
+- passphrase-protected Crypt4GH keys are decrypted with a tag check, so a wrong passphrase is an
+  error instead of a wrong key;
+- passphrase-protected OpenSSH keys load (big-endian AES-CTR counter), and a wrong passphrase is an
+  error instead of a panic;
+- OpenSSH ed25519 keys are converted to X25519 as libsodium does;
+- ranged decryption (`range_start`, `range_span`) returns the requested bytes;
+- no secret key material in logs;
+- `curve25519-dalek` 5.1, no GPL dependency, command-line dependencies optional.
 
-pub fn rearrange<R: Read, W: Write>(
-    keys: Vec<Keys>,
-    read_buffer: &mut R,
-    write_buffer: &mut W,
-    range_start: usize,
-    range_span: Option<usize>,
-) -> Result<()>
+The file format is unchanged: keys and files from other Crypt4GH implementations stay readable.
+`tests/interop.rs` checks files and keys written by the Python reference implementation.
+
+## Tests
+
+```sh
+cargo test                                      # library and format tests
+cargo test --features bin -- --test-threads 1   # plus the command-line suite
 ```
 
-## Documentation
+The command-line suite generates its own Alice and Bob key pairs and calls `ssh-keygen` for the
+OpenSSH cases.
 
-To learn more about Crypt4GH, see [the official documentation](https://crypt4gh.readthedocs.io/en/latest/).
+## Releases
 
-## Troubleshooting
+Fixes land on `main` and are tagged `v0.4.1-s4.N`. Products move their `rev` to the new tag's
+commit. Report security issues as described in [SECURITY.md](SECURITY.md).
 
-To build from source on Windows, you should first have installed the [MSVC Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2019).
+The original upstream README is kept in [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md).

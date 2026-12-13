@@ -1,6 +1,6 @@
-# crypt4gh (vendored, EGA-archive main)
+# Changes from upstream
 
-Vendored from [EGA-archive/crypt4gh-rust](https://github.com/EGA-archive/crypt4gh-rust) at commit
+This repository started from Ferrum's `third_party/crypt4gh` (SynapticFour/Ferrum `21425fd`), which was vendored from [EGA-archive/crypt4gh-rust](https://github.com/EGA-archive/crypt4gh-rust) at commit
 `2d41a17` (2024-02-01, "Merge pull request #3 from umccr/fix_rust_crypto_et_al"). Crate version
 string `0.4.1`. Apache-2.0; the license text in `LICENSE` is upstream's, unchanged. Upstream
 statements are listed in [NOTICE](NOTICE). Synaptic Four changes:
@@ -43,5 +43,24 @@ superseded by this tree. The Crypt4GH file format is the same, so existing keys 
 objects stay readable; `crates/ferrum-crypt4gh/tests` and `crates/ferrum-htsget/tests` cover
 round trips, re-wrapping, ranges and region tickets.
 
-Wired via `[patch.crates-io]` in the Ferrum workspace root `Cargo.toml`. This directory has no
-`Cargo.lock`; the workspace lockfile is the only one.
+## Changes made in this repository
+
+- **Passphrase-protected OpenSSH keys load.** OpenSSH's `aes*-ctr` ciphers use a big-endian counter;
+  the decoder used `ctr::Ctr128LE`, so every block after the first decrypted to garbage and
+  `get_private_key` failed with "IO failed" for any key `ssh-keygen` wrote with a passphrase. A wrong
+  passphrase hit `assert!` and panicked; it now returns `InvalidKeyFormat`. Tests:
+  `tests/openssh_keys.rs`.
+- **Ranged decryption returns the requested bytes.** `decrypt` ignored `range_start` within a segment
+  when `range_span` was set, applied it to every segment when it was not, and did not reduce it after
+  fast-forwarding. Tests: `tests/segments.rs`.
+- **More key material removed from logs:** the sender's X25519 private key and the plaintext header
+  packet (session key) in `src/header.rs`, the encrypted key blobs and the KDF-derived IV in
+  `src/keys.rs`.
+- **Command-line dependencies are optional** (`bin` feature): `clap`, `regex`, `rpassword`,
+  `pretty_env_logger`.
+- **The command-line test suite runs.** It needed key pairs that were gitignored and never generated;
+  `encrypt_decrypt_ssh` read its ciphertext before writing it.
+- **Format tests moved here from Ferrum** (`crates/ferrum-crypt4gh/tests`): Python interop and segment
+  nonces, in `tests/interop.rs` and `tests/segments.rs`.
+
+Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).

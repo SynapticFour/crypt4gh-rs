@@ -5,11 +5,12 @@ authors = ["Roberto <roberto.ariosa@crg.eu>"]
 edition = "2021"
 license = "Apache-2.0"
 description = "Encryption and decryption implementation of the Crypt4GH encryption format."
-repository = "https://github.com/EGA-archive/crypt4gh-rust"
+repository = "https://github.com/SynapticFour/crypt4gh-rs"
 documentation = "https://docs.rs/crypt4gh"
 keywords = ["crypt4gh", "genetics", "genome", "encryption", "c4gh"]
 categories = ["cryptography", "encoding"]
 readme = "README.md"
+publish = false
 
 [lib]
 name = "crypt4gh"

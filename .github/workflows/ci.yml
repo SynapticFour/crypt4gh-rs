@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Library builds without the command-line dependencies
+        run: |
+          cargo build --locked
+          if cargo tree --locked -e normal | grep -E '^[│├└ ]*(clap|rpassword|pretty_env_logger|regex) v'; then
+            echo "::error::a command-line dependency is in the library graph"
+            exit 1
+          fi
+      - name: Library and format tests
+        run: cargo test --locked
+      - name: Command-line suite
+        run: cargo test --locked --features bin -- --test-threads 1
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources

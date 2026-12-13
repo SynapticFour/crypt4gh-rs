@@ -32,7 +32,12 @@ keys, known-answer tests from `crypto_kx` 0.2.1);
 (5) a fresh random nonce for every data segment in `encrypt` instead of one nonce reused for all
 segments (`src/lib.rs`);
 (6) passphrase-protected Crypt4GH private keys are decrypted with tag check instead of passed through
-`encrypt` (`src/keys.rs`). Those modifications are Apache-2.0. Earlier Synaptic Four modifications (replacing `rust-crypto`) are no
+`encrypt` (`src/keys.rs`);
+(7) since 2026-12-13, in SynapticFour/crypt4gh-rs: big-endian AES-CTR for passphrase-protected
+OpenSSH keys and an error instead of a panic for a wrong passphrase (`src/keys.rs`); ranged
+decryption fixed (`src/lib.rs`); further key material removed from logs (`src/header.rs`,
+`src/keys.rs`); command-line dependencies behind the `bin` feature (`Cargo.toml`); tests added under
+`tests/`. Those modifications are Apache-2.0. Earlier Synaptic Four modifications (replacing `rust-crypto`) are no
 longer present; upstream made the equivalent change.
 
 SPDX-License-Identifier: Apache-2.0

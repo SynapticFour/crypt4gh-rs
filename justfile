@@ -1,8 +1,10 @@
-
+# Library and format tests (no CLI dependencies)
 test:
-    cargo test --release -- --test-threads 1
+    cargo test
 
-check: test
-    cargo +nightly fmt
-    cargo +nightly udeps
-    cargo outdated --depth 1
+# Everything, including the command-line suite (drives the crypt4gh binary)
+test-all:
+    cargo test --features bin -- --test-threads 1
+
+deny:
+    cargo deny check

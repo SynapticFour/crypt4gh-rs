@@ -1,0 +1,3 @@
+[toolchain]
+# Same line as Ferrum, Solum, HelixTest and ga4gh-infra.
+channel = "1.100"
