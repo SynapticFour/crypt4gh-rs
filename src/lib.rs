@@ -73,19 +73,20 @@ impl<'a, W: Write> WriteInfo<'a, W> {
 		}
 	}
 
+	/// Writes `data`, the next bytes of the plaintext stream. The first `offset`
+	/// bytes of the stream are skipped once (not once per call); after that at
+	/// most `limit` bytes are written in total.
 	fn write_all(&mut self, data: &[u8]) -> Result<(), Crypt4GHError> {
+		let skip = self.offset.min(data.len());
+		self.offset -= skip;
+		let data = &data[skip..];
 		match &mut self.limit {
 			Some(limit) => {
-				if *limit >= data.len() {
-					self.write_buffer.write_all(data)?;
-					*limit -= data.len();
-				}
-				else {
-					self.write_buffer.write_all(&data[..*limit])?;
-					*limit = 0;
-				}
+				let n = (*limit).min(data.len());
+				self.write_buffer.write_all(&data[..n])?;
+				*limit -= n;
 			},
-			None => self.write_buffer.write_all(&data[self.offset..])?,
+			None => self.write_buffer.write_all(data)?,
 		}
 		Ok(())
 	}
@@ -548,6 +549,8 @@ pub fn body_decrypt<W: Write>(
 		read_buffer
 			.read_exact(&mut vec![0_u8; start_ciphersegment])
 			.map_err(|e| Crypt4GHError::BadStartRange(e.into()))?;
+		// The skipped segments are not written, so only the rest of the offset remains.
+		output.offset -= start_segment * SEGMENT_SIZE;
 	}
 
 	loop {
