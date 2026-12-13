@@ -1,0 +1,38 @@
+# NOTICE — vendored crypt4gh
+
+This directory is a copy of [EGA-archive/crypt4gh-rust](https://github.com/EGA-archive/crypt4gh-rust)
+`main` at commit `2d41a17` (crate version string 0.4.1).
+The Apache-2.0 text in `LICENSE` is the upstream license text and is unchanged.
+
+## Upstream statements found in this tree
+
+No `Copyright` line was present in `src/*.rs` or in `tests/*.rs`.
+The Apache appendix in `LICENSE` is the unfilled template
+`Copyright [yyyy] [name of copyright owner]`.
+
+Statements that were present:
+
+- `Cargo.toml` and `Cargo.toml.orig`: `authors = ["Roberto <roberto.ariosa@crg.eu>"]`
+- `docs/book.toml`: `authors = ["EGA-CRG System Developers"]`
+- `license = "Apache-2.0"`
+- `repository = "https://github.com/EGA-archive/crypt4gh-rust"`
+
+## Source
+
+Since 2026-11-20 this directory is EGA-archive/crypt4gh-rust `main` at commit `2d41a17`
+(RustCrypto port contributed by UMCCR), not the crates.io 0.4.1 release. Synaptic Four changes:
+(1) the unused GPL-3.0 dependency `ed25519_to_curve25519` is removed from `Cargo.toml`;
+(2) debug/info log lines that printed secret key material (private keys, X25519 shared
+keys, KDF-derived keys, decrypted private-key blobs) are removed from `src/header.rs`,
+`src/keys.rs` and `src/bin.rs`;
+(3) `curve25519-dalek` 5.1 instead of 4.x, and `crypto_kx` 0.2.1 replaced by `src/kx.rs` (same session
+keys, known-answer tests from `crypto_kx` 0.2.1);
+(4) OpenSSH ed25519 keys are converted to X25519 as libsodium does instead of copying the bytes
+(`src/keys.rs`);
+(5) a fresh random nonce for every data segment in `encrypt` instead of one nonce reused for all
+segments (`src/lib.rs`);
+(6) passphrase-protected Crypt4GH private keys are decrypted with tag check instead of passed through
+`encrypt` (`src/keys.rs`). Those modifications are Apache-2.0. Earlier Synaptic Four modifications (replacing `rust-crypto`) are no
+longer present; upstream made the equivalent change.
+
+SPDX-License-Identifier: Apache-2.0
