@@ -356,17 +356,17 @@ fn decipher(ciphername: &str, data: &[u8], private_ciphertext: &[u8]) -> Result<
 	// Decipher
 	match ciphername {
 		"aes128-ctr" => {
-			type Aes128Ctr = ctr::Ctr128LE<aes::Aes128Enc>;
+			type Aes128Ctr = ctr::Ctr128BE<aes::Aes128Enc>;
 			let mut cipher = Aes128Ctr::new(key.into(), iv_ga);
 			cipher.apply_keystream_b2b(&reader, writer.get_mut()).map_err(|_| Crypt4GHError::BadCiphername(String::from("aes128-ctr")))?
 		},
 		"aes192-ctr" => {
-			type Aes192Ctr = ctr::Ctr128LE<aes::Aes192Enc>;
+			type Aes192Ctr = ctr::Ctr128BE<aes::Aes192Enc>;
 			let mut cipher = Aes192Ctr::new(key.into(), iv_ga);
 			cipher.apply_keystream_b2b(&reader, writer.get_mut()).map_err(|_| Crypt4GHError::BadCiphername(String::from("aes192-ctr")))?
 		},
 		"aes256-ctr" => {
-			type Aes256Ctr = ctr::Ctr128LE<aes::Aes256Enc>;
+			type Aes256Ctr = ctr::Ctr128BE<aes::Aes256Enc>;
 			let mut cipher = Aes256Ctr::new(key.into(), iv_ga);
 			log::debug!("Reading reader: {:#?}", &reader);
 			cipher.apply_keystream_b2b(&reader, &mut writer.get_mut()).map_err(|_| Crypt4GHError::BadCiphername(String::from("aes256-ctr")))?
@@ -404,12 +404,10 @@ fn get_derived_key_length(ciphername: &str) -> Result<usize, Crypt4GHError> {
 fn get_skpk_from_decrypted_private_blob(blob: &[u8]) -> Result<([u8; 32], [u8; 32]), Crypt4GHError> {
 	let check_number_1: u32 = bincode::deserialize(&blob[0..4]).map_err(|_| Crypt4GHError::ReadCheckNumber1Error)?;
 	let check_number_2: u32 = bincode::deserialize(&blob[4..8]).map_err(|_| Crypt4GHError::ReadCheckNumber2Error)?;
-	assert!(
-		check_number_1 == check_number_2,
-		"Check numbers: {} != {}",
-		check_number_1,
-		check_number_2
-	);
+	// Differing check numbers mean the blob did not decrypt: wrong passphrase or a corrupt key.
+	if check_number_1 != check_number_2 {
+		return Err(Crypt4GHError::InvalidKeyFormat);
+	}
 
 	let mut stream = Cursor::new(&blob[8..]);
 
@@ -418,7 +416,9 @@ fn get_skpk_from_decrypted_private_blob(blob: &[u8]) -> Result<([u8; 32], [u8; 3
 	decode_string_ssh(&mut stream)?; // ignore pubkey
 
 	let skpk = decode_string_ssh(&mut stream)?;
-	assert!(skpk.len() == 64, "The length of the private key blob must be 64");
+	if skpk.len() != 64 {
+		return Err(Crypt4GHError::InvalidKeyFormat);
+	}
 
 	let (sk, pk) = skpk.split_at(32);
 	log::debug!("ed25519 pk: {:02x?}", pk.iter());
