@@ -29,6 +29,18 @@ jobs:
       - name: Command-line suite
         run: cargo test --locked --features bin -- --test-threads 1
 
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features bin -- -D warnings
+
   deny:
     runs-on: ubuntu-latest
     steps:
