@@ -75,15 +75,7 @@ fn encrypt_decrypt_ssh() -> TestResult{
 		recipient_pubkey: vec![],
 	}];
 
-	let mut file = File::open(PathBuf::from("tests/tempfiles/random.10MB.c4gh"))?;
-
-	let mut out = vec![];
-	file.read_to_end(&mut out)?;
-
-	let mut buf_in = std::io::BufReader::new(&out[..]);
-	let mut buf = vec![];
-	
-	// Encrypt
+	// Encrypt (Bob, Crypt4GH key) for Alice's OpenSSH public key
 	CommandUnderTest::new()
 		.env("C4GH_PASSPHRASE", BOB_PASSPHRASE)
 		.arg("encrypt")
@@ -95,7 +87,12 @@ fn encrypt_decrypt_ssh() -> TestResult{
 		.pipe_out(&temp_file("random.10MB.c4gh"))
 		.succeeds();
 
-	// Decrypt
+	// Decrypt with Alice's passphrase-protected OpenSSH private key (library call)
+	let mut file = File::open(PathBuf::from("tests/tempfiles/random.10MB.c4gh"))?;
+	let mut out = vec![];
+	file.read_to_end(&mut out)?;
+	let mut buf_in = std::io::BufReader::new(&out[..]);
+	let mut buf = vec![];
 	crypt4gh::decrypt(
 		&keys,
 		&mut buf_in,
@@ -104,16 +101,7 @@ fn encrypt_decrypt_ssh() -> TestResult{
 		range_span,
 		&sender_pubkey,
 	)?;
-
-	// Decrypt
-	// CommandUnderTest::new()
-	// 	.env("C4GH_PASSPHRASE", ALICE_PASSPHRASE)
-	// 	.arg("decrypt")
-	// 	.arg("--sk")
-	// 	.arg(&strip_prefix(ALICE_SECKEY_SSH))
-	// 	.pipe_in(&temp_file("random.10MB.c4gh"))
-	// 	.pipe_out(&temp_file("random.10MB.received"))
-	// 	.succeeds();
+	std::fs::write(temp_file("random.10MB.received"), &buf)?;
 
 	// Compare
 	equal(&temp_file("random.10MB"), &temp_file("random.10MB.received"));

@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Once;
 
 pub const BOB_PASSPHRASE: &str = "bob";
 pub const BOB_PUBKEY: &str = "testfiles/bob.pub";
@@ -22,6 +23,26 @@ pub const ALICE_SECKEY_SSH: &str = "alice.sshkey";
 pub const ALICE_PUBKEY_SSH: &str = "alice.sshkey.pub";
 
 pub const TEMP_LOCATION: &str = "tests/tempfiles";
+
+static TEST_KEYS: Once = Once::new();
+
+/// The Alice and Bob Crypt4GH key pairs in `tests/testfiles` are not checked in
+/// (see `.gitignore`). Generate them once per test binary if they are missing,
+/// with the passphrases the tests use.
+pub fn ensure_test_keys() {
+	TEST_KEYS.call_once(|| {
+		for (sk, pk, pass) in [
+			(ALICE_SECKEY, ALICE_PUBKEY, ALICE_PASSPHRASE),
+			(BOB_SECKEY, BOB_PUBKEY, BOB_PASSPHRASE),
+		] {
+			let (sk, pk) = (PathBuf::from(add_prefix(sk)), PathBuf::from(add_prefix(pk)));
+			if sk.exists() && pk.exists() {
+				continue;
+			}
+			crypt4gh::keys::generate_keys(sk, pk, Ok(pass.to_string()), None).expect("generate test key pair");
+		}
+	});
+}
 pub const TESTFILE_ABCD: &str = "tests/testfiles/testfile.abcd";
 pub const TESTFILE_ABBBC: &str = "tests/testfiles/testfile.abbbc";
 
@@ -36,6 +57,7 @@ pub struct CommandUnderTest {
 impl CommandUnderTest {
 	#[must_use]
 	pub fn new() -> Self {
+		ensure_test_keys();
 		// To find the directory where the built binary is, we walk up the directory tree of the test binary until the
 		// parent is "target/".
 		let mut binary_path = env::current_exe().expect("need current binary path to find binary to test");
@@ -193,6 +215,7 @@ impl Drop for Cleanup {
 impl Cleanup {
 	#[must_use]
 	pub fn new() -> Self {
+		ensure_test_keys();
 		eprintln!("Created!");
 		Command::new("mkdir")
 			.arg(TEMP_LOCATION)
