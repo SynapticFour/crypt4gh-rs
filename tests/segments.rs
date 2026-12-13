@@ -57,7 +57,12 @@ fn encrypt(pk: &[u8], plaintext: &[u8]) -> Vec<u8> {
 	out
 }
 
-fn decrypt(p: &Pair, ciphertext: &[u8], start: usize, span: Option<usize>) -> Result<Vec<u8>, crypt4gh::error::Crypt4GHError> {
+fn decrypt(
+	p: &Pair,
+	ciphertext: &[u8],
+	start: usize,
+	span: Option<usize>,
+) -> Result<Vec<u8>, crypt4gh::error::Crypt4GHError> {
 	let keys = [Keys {
 		method: 0,
 		privkey: p.sk.clone(),
@@ -91,7 +96,10 @@ fn a_tampered_segment_is_an_error() {
 	// Flip one byte in the second segment.
 	let at = header_len(&ciphertext) + CIPHER_SEGMENT + 100;
 	ciphertext[at] ^= 0x01;
-	assert!(decrypt(&p, &ciphertext, 0, None).is_err(), "tampered ciphertext must be rejected");
+	assert!(
+		decrypt(&p, &ciphertext, 0, None).is_err(),
+		"tampered ciphertext must be rejected"
+	);
 }
 
 #[test]
@@ -121,5 +129,7 @@ fn ranged_decryption_returns_the_requested_bytes() {
 fn a_wrong_key_opens_nothing() {
 	let (p, other) = (pair(), pair());
 	let ciphertext = encrypt(&p.pk, b"for p only");
-	assert!(decrypt(&other, &ciphertext, 0, None).map(|v| v.is_empty()).unwrap_or(true));
+	assert!(decrypt(&other, &ciphertext, 0, None)
+		.map(|v| v.is_empty())
+		.unwrap_or(true));
 }

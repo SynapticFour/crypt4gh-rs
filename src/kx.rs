@@ -148,7 +148,10 @@ mod tests {
 	use super::*;
 
 	fn h(s: &str) -> [u8; 32] {
-		let v: Vec<u8> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect();
+		let v: Vec<u8> = (0..s.len())
+			.step_by(2)
+			.map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+			.collect();
 		v.try_into().unwrap()
 	}
 

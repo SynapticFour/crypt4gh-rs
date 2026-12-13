@@ -20,7 +20,11 @@ fn passphrase_protected_openssh_key_loads() {
 		.expect("load passphrase-protected OpenSSH key");
 	assert_eq!(sk.len(), 64, "secret key followed by public key");
 	let pk = crypt4gh::keys::get_public_key(key("openssh_aes256ctr_ed25519.pub")).expect("read .pub");
-	assert_eq!(&sk[32..], &pk[..], "public half must match the X25519 form of the .pub key");
+	assert_eq!(
+		&sk[32..],
+		&pk[..],
+		"public half must match the X25519 form of the .pub key"
+	);
 	assert_eq!(
 		crypt4gh::keys::get_public_key_from_private_key(&sk[..32]).expect("derive public key"),
 		pk,
