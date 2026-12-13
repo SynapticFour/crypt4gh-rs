@@ -83,13 +83,7 @@ fn encrypt_x25519_chacha20_poly1305(
     let pubkey = server_sk.public_key();
 
 
-	log::debug!("   packed data({}): {:02x?}", data.len(), data);
 	log::debug!("   public key({}): {:02x?}", pubkey.as_ref().len(), pubkey.as_ref());
-	log::debug!(
-		"   private key({}): {:02x?}",
-		seckey[0..32].len(),
-		&seckey[0..32]
-	);
 	log::debug!(
 		"   recipient public key({}): {:02x?}",
 		recipient_pubkey.len(),

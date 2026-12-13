@@ -217,7 +217,6 @@ fn parse_c4gh_private_key(
 	let key = chacha20poly1305::Key::from_slice(&shared_key);
 	let encrypted_data = &private_data[12..];
 
-	log::debug!("Encrypted data: {:?}", &encrypted_data);
 
 	// SynapticFour: decrypt and check the Poly1305 tag. Upstream called
 	// `encrypt` here, which returns the right 32 bytes for the right passphrase
@@ -225,8 +224,6 @@ fn parse_c4gh_private_key(
 	let privkey_plain = ChaCha20Poly1305::new(key).decrypt(nonce, encrypted_data)
 		.map_err(|_| Crypt4GHError::InvalidKeyFormat)?;
 
-	log::debug!(" nonce argument: {:?}", &nonce);
-	log::debug!(" encrypted_data argument: {:?}", &encrypted_data);
 
 	Ok(privkey_plain)
 }
@@ -342,7 +339,6 @@ fn decipher(ciphername: &str, data: &[u8], private_ciphertext: &[u8]) -> Result<
 	let iv = &data[*keylen as usize..];
 	let iv_ga = GenericArray::from_slice(iv);
 
-	log::debug!("IV ({}): {:02x?}", iv.len(), iv);
 
 	let mut reader: Vec<u8> = vec![];
 	let output = vec![0_u8; private_ciphertext.len()];
@@ -368,7 +364,6 @@ fn decipher(ciphername: &str, data: &[u8], private_ciphertext: &[u8]) -> Result<
 		"aes256-ctr" => {
 			type Aes256Ctr = ctr::Ctr128BE<aes::Aes256Enc>;
 			let mut cipher = Aes256Ctr::new(key.into(), iv_ga);
-			log::debug!("Reading reader: {:#?}", &reader);
 			cipher.apply_keystream_b2b(&reader, &mut writer.get_mut()).map_err(|_| Crypt4GHError::BadCiphername(String::from("aes256-ctr")))?
 		},
 		"aes128-cbc" => {
