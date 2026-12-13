@@ -1,6 +1,7 @@
 #![warn(missing_docs)]
 #![warn(rustdoc::missing_doc_code_examples)]
 
+use crate::le_u32;
 use aes::cipher::{generic_array::GenericArray, StreamCipher};
 
 use std::collections::HashMap;
@@ -405,8 +406,8 @@ fn get_derived_key_length(ciphername: &str) -> Result<usize, Crypt4GHError> {
 }
 
 fn get_skpk_from_decrypted_private_blob(blob: &[u8]) -> Result<([u8; 32], [u8; 32]), Crypt4GHError> {
-	let check_number_1: u32 = bincode::deserialize(&blob[0..4]).map_err(|_| Crypt4GHError::ReadCheckNumber1Error)?;
-	let check_number_2: u32 = bincode::deserialize(&blob[4..8]).map_err(|_| Crypt4GHError::ReadCheckNumber2Error)?;
+	let check_number_1: u32 = le_u32(blob).ok_or(Crypt4GHError::ReadCheckNumber1Error)?;
+	let check_number_2: u32 = le_u32(blob.get(4..).unwrap_or_default()).ok_or(Crypt4GHError::ReadCheckNumber2Error)?;
 	// Differing check numbers mean the blob did not decrypt: wrong passphrase or a corrupt key.
 	if check_number_1 != check_number_2 {
 		return Err(Crypt4GHError::InvalidKeyFormat);

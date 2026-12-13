@@ -10,6 +10,8 @@ use chacha20poly1305::{self, aead, AeadCore, ChaCha20Poly1305, KeyInit};
 //use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 
+use crate::{le_u32, le_u64};
+
 use crate::kx::{Keypair, PublicKey, SecretKey};
 use crate::Keys;
 
@@ -18,10 +20,30 @@ use crate::error::Crypt4GHError;
 const MAGIC_NUMBER: &[u8; 8] = b"crypt4gh";
 const VERSION: u32 = 1;
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(PartialEq)]
 enum HeaderPacketType {
 	DataEnc = 0,
 	EditList = 1,
+}
+
+impl HeaderPacketType {
+	/// Four-byte little-endian packet type, as written in a header packet.
+	fn to_bytes(&self) -> Vec<u8> {
+		match self {
+			Self::DataEnc => 0_u32,
+			Self::EditList => 1_u32,
+		}
+		.to_le_bytes()
+		.to_vec()
+	}
+
+	fn from_bytes(bytes: &[u8]) -> Option<Self> {
+		match le_u32(bytes)? {
+			0 => Some(Self::DataEnc),
+			1 => Some(Self::EditList),
+			_ => None,
+		}
+	}
 }
 
 struct HeaderPackets {
@@ -51,7 +73,7 @@ pub struct HeaderInfo {
 /// Constructs an encrypted data packet
 pub fn make_packet_data_enc(encryption_method: usize, session_key: &[u8; 32]) -> Vec<u8> {
 	[
-		bincode::serialize(&HeaderPacketType::DataEnc).expect("Unable to serialize packet type"),
+		HeaderPacketType::DataEnc.to_bytes(),
 		(encryption_method as u32).to_le_bytes().to_vec(),
 		session_key.to_vec(),
 	]
@@ -61,7 +83,7 @@ pub fn make_packet_data_enc(encryption_method: usize, session_key: &[u8; 32]) ->
 /// Constructs an edit list packet
 pub fn make_packet_data_edit_list(edit_list: Vec<usize>) -> Vec<u8> {
 	[
-		bincode::serialize(&HeaderPacketType::EditList).unwrap(),
+		HeaderPacketType::EditList.to_bytes(),
 		(edit_list.len() as u32).to_le_bytes().to_vec(),
 		edit_list
 			.into_iter()
@@ -163,8 +185,7 @@ fn decrypt(
 }
 
 fn decrypt_packet(packet: &[u8], keys: &[Keys], sender_pubkey: &Option<Vec<u8>>) -> Result<Vec<u8>, Crypt4GHError> {
-	let packet_encryption_method =
-		bincode::deserialize::<u32>(packet).map_err(|_| Crypt4GHError::ReadPacketEncryptionMethod)?;
+	let packet_encryption_method = le_u32(packet).ok_or(Crypt4GHError::ReadPacketEncryptionMethod)?;
 
 	log::debug!("Header Packet Encryption Method: {}", packet_encryption_method);
 
@@ -227,8 +248,7 @@ fn partition_packets(packets: Vec<Vec<u8>>) -> Result<HeaderPackets, Crypt4GHErr
 	let mut edits = None;
 
 	for packet in packets {
-		let packet_type =
-			bincode::deserialize::<HeaderPacketType>(&packet[0..4]).map_err(|_| Crypt4GHError::InvalidPacketType)?;
+		let packet_type = HeaderPacketType::from_bytes(&packet).ok_or(Crypt4GHError::InvalidPacketType)?;
 
 		match packet_type {
 			HeaderPacketType::DataEnc => {
@@ -253,13 +273,13 @@ fn parse_enc_packet(packet: &[u8]) -> Result<Vec<u8>, Crypt4GHError> {
 	match packet[0..4] {
 		[0, 0, 0, 0] => Ok(packet[4..].to_vec()),
 		_ => Err(Crypt4GHError::UnsupportedEncryptionMethod(
-			bincode::deserialize::<u32>(&packet[0..4]).expect("Unable to deserialize bulk encryption method"),
+			le_u32(packet).expect("packet starts with four bytes (matched above)"),
 		)),
 	}
 }
 
 fn parse_edit_list_packet(packet: &[u8]) -> Result<Vec<u64>, Crypt4GHError> {
-	let nb_lengths: u32 = bincode::deserialize::<u32>(packet).map_err(|_| Crypt4GHError::NoEditListLength)?;
+	let nb_lengths: u32 = le_u32(packet).ok_or(Crypt4GHError::NoEditListLength)?;
 
 	log::info!("Edit list length: {}", nb_lengths);
 	log::info!("packet content length: {}", packet.len() - 4);
@@ -270,7 +290,7 @@ fn parse_edit_list_packet(packet: &[u8]) -> Result<Vec<u64>, Crypt4GHError> {
 
 	(4..nb_lengths * 8)
 		.step_by(8)
-		.map(|i| bincode::deserialize::<u64>(&packet[i as usize..]).map_err(|_| Crypt4GHError::InvalidEditList))
+		.map(|i| le_u64(&packet[i as usize..]).ok_or(Crypt4GHError::InvalidEditList))
 		.collect()
 }
 
@@ -317,7 +337,12 @@ pub fn deconstruct_header_info(
 	header_info_file: &[u8; std::mem::size_of::<HeaderInfo>()],
 ) -> Result<HeaderInfo, Crypt4GHError> {
 	let header_info =
-		bincode::deserialize::<HeaderInfo>(header_info_file).map_err(|e| Crypt4GHError::ReadHeaderError(e))?;
+		// The array is exactly 16 bytes, so these reads cannot fail.
+		HeaderInfo {
+			magic_number: header_info_file[0..8].try_into().expect("8-byte magic"),
+			version: le_u32(&header_info_file[8..]).expect("4-byte version"),
+			packets_count: le_u32(&header_info_file[12..]).expect("4-byte packet count"),
+		};
 
 	if &header_info.magic_number != MAGIC_NUMBER {
 		return Err(Crypt4GHError::MagicStringError);
@@ -441,7 +466,7 @@ pub fn rearrange<'a>(
 
 	let mut packets = data_enc_packets
 		.into_iter()
-		.map(|packet| [bincode::serialize(&HeaderPacketType::DataEnc).unwrap(), packet].concat())
+		.map(|packet| [HeaderPacketType::DataEnc.to_bytes(), packet].concat())
 		.collect::<Vec<Vec<u8>>>();
 
 	packets.push(edit_packet);
@@ -463,17 +488,11 @@ mod tests {
 
 	#[test]
 	fn enum_serialization_0() {
-		assert_eq!(
-			bincode::serialize(&HeaderPacketType::DataEnc).unwrap(),
-			0_u32.to_le_bytes()
-		);
+		assert_eq!(HeaderPacketType::DataEnc.to_bytes(), 0_u32.to_le_bytes());
 	}
 
 	#[test]
 	fn enum_serialization_1() {
-		assert_eq!(
-			bincode::serialize(&HeaderPacketType::EditList).unwrap(),
-			1_u32.to_le_bytes()
-		);
+		assert_eq!(HeaderPacketType::EditList.to_bytes(), 1_u32.to_le_bytes());
 	}
 }

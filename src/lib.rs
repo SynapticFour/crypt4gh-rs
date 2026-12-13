@@ -45,6 +45,27 @@ pub mod kx;
 /// `Crypt4GH` Errors.
 pub mod error;
 
+/// Reads a little-endian `u32` from the first four bytes, the integer layout
+/// the Crypt4GH format uses. `None` if `bytes` is shorter.
+pub(crate) fn le_u32(bytes: &[u8]) -> Option<u32> {
+	Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
+}
+
+/// Reads a little-endian `u64` from the first eight bytes. `None` if `bytes` is shorter.
+pub(crate) fn le_u64(bytes: &[u8]) -> Option<u64> {
+	Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
+}
+
+/// Header packet length field minus its own four bytes.
+fn packet_body_length(length_buffer: [u8; 4]) -> Result<u32, Crypt4GHError> {
+	let length = u32::from_le_bytes(length_buffer);
+	length.checked_sub(4).ok_or_else(|| {
+		Crypt4GHError::ParseHeaderPacketLengthError(
+			format!("packet length {length} is shorter than its 4-byte length field").into(),
+		)
+	})
+}
+
 const CHUNK_SIZE: usize = 4096;
 
 /// Size of the encrypted segments.
@@ -304,9 +325,7 @@ pub fn decrypt<R: Read, W: Write>(
 			read_buffer
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = bincode::deserialize::<u32>(&length_buffer)
-				.map_err(|e| Crypt4GHError::ParseHeaderPacketLengthError(e))?;
-			let length = length - 4;
+			let length = packet_body_length(length_buffer)?;
 
 			// Get data
 			let mut encrypted_data = vec![0_u8; length as usize];
@@ -634,9 +653,7 @@ pub fn reencrypt<R: Read, W: Write>(
 			read_buffer
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = bincode::deserialize::<u32>(&length_buffer)
-				.map_err(|e| Crypt4GHError::ParseHeaderPacketLengthError(e))?;
-			let length = length - 4;
+			let length = packet_body_length(length_buffer)?;
 
 			// Get data
 			let mut encrypted_data = vec![0_u8; length as usize];
@@ -696,9 +713,7 @@ pub fn rearrange<R: Read, W: Write>(
 			read_buffer
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = bincode::deserialize::<u32>(&length_buffer)
-				.map_err(|e| Crypt4GHError::ParseHeaderPacketLengthError(e))?;
-			let length = length - 4;
+			let length = packet_body_length(length_buffer)?;
 
 			// Get data
 			let mut encrypted_data = vec![0_u8; length as usize];
