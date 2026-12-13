@@ -213,7 +213,6 @@ fn decrypt_x25519_chacha20_poly1305(
 	sender_pubkey: &Option<Vec<u8>>,
 ) -> Result<Vec<u8>, Crypt4GHError> {
 	let peer_pubkey = &encrypted_part[0..32]; //PublicKey::BYTES];
-										   //log::debug!("   peer_pubkey({}): {:02x?}", peer_pubkey.len(), peer_pubkey);
 
 	if sender_pubkey.is_some() && sender_pubkey.clone().unwrap().as_slice() != peer_pubkey {
 		return Err(Crypt4GHError::InvalidPeerPubPkey);
