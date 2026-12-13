@@ -18,11 +18,18 @@ path = "src/lib.rs"
 [[bin]]
 name = "crypt4gh"
 path = "src/bin.rs"
+required-features = ["bin"]
+
+# The command-line tool's dependencies are only built with `--features bin`.
+# Products use the library and should not compile clap, rpassword,
+# pretty_env_logger or regex.
+[features]
+bin = ["dep:clap", "dep:regex", "dep:rpassword", "dep:pretty_env_logger"]
 
 [dependencies]
-clap = { version = "4", features = ["derive", "env"] }
-regex = "1.5"
-rpassword = "7"
+clap = { version = "4", features = ["derive", "env"], optional = true }
+regex = { version = "1.5", optional = true }
+rpassword = { version = "7", optional = true }
 base64 = "0.21"
 lazy_static = "1.4"
 chacha20poly1305 = "0.10"
@@ -37,7 +44,7 @@ cbc = { version = "0.1" }
 bincode = "1"
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
-pretty_env_logger = "0.5"
+pretty_env_logger = { version = "0.5", optional = true }
 thiserror = "1"
 itertools = "0.11"
 rand = "0.8"
@@ -47,6 +54,49 @@ curve25519-dalek = "5.1"
 
 [dev-dependencies]
 testresult = "0.3"
+pretty_env_logger = "0.5"
+
+# These integration tests drive the crypt4gh binary (CARGO_BIN_EXE_crypt4gh),
+# so they need `--features bin`. CI runs `cargo test --features bin`.
+[[test]]
+name = "test_common"
+path = "tests/test_common.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_edit_list"
+path = "tests/test_edit_list.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_full_file"
+path = "tests/test_full_file.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_keygen"
+path = "tests/test_keygen.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_keygen_length"
+path = "tests/test_keygen_length.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_keys"
+path = "tests/test_keys.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_multiple_recipients"
+path = "tests/test_multiple_recipients.rs"
+required-features = ["bin"]
+
+[[test]]
+name = "test_segments"
+path = "tests/test_segments.rs"
+required-features = ["bin"]
 
 [profile.release]
 lto = true
