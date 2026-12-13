@@ -1,0 +1,138 @@
+# Reusable workflow: move a consumer workspace's crypt4gh-rs pin to the newest
+# release tag (v*-s4.*), verify it, and open a pull request.
+#
+# Call it from the consumer repository, for example:
+#
+#   on:
+#     schedule: [{ cron: "23 6 * * 1-5" }]
+#     workflow_dispatch:
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#   jobs:
+#     bump:
+#       uses: SynapticFour/crypt4gh-rs/.github/workflows/bump-consumer.yml@main
+#       with:
+#         verify: cargo test --locked --workspace
+#
+# Each consumer repository must allow GitHub Actions to create pull requests:
+# in the repository, Settings > Actions > General > Workflow permissions >
+# "Allow GitHub Actions to create and approve pull requests". SynapticFour is a
+# personal account, so there is no account-wide switch; set it per repository.
+#
+# Pull requests opened with GITHUB_TOKEN do not start the consumer's
+# pull_request workflows, which is why `verify` runs here before the PR is
+# opened. Pass a GitHub App or fine-grained token as the `token` secret to
+# have the consumer's normal CI run on the PR as well.
+name: bump-consumer
+
+on:
+  workflow_call:
+    inputs:
+      verify:
+        description: Shell commands that must pass with the new pin (run from the workspace root).
+        type: string
+        default: cargo test --locked --workspace
+      setup:
+        description: Optional shell commands before verify, for example checking out a sibling repository.
+        type: string
+        default: ""
+      tag-pattern:
+        description: Tags of crypt4gh-rs that count as releases.
+        type: string
+        default: "v*-s4.*"
+    secrets:
+      token:
+        description: Optional token for pushing and opening the PR (defaults to GITHUB_TOKEN).
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.token || github.token }}
+
+      - name: Fetch the bump script
+        uses: actions/checkout@v6
+        with:
+          repository: SynapticFour/crypt4gh-rs
+          ref: main
+          path: .crypt4gh-rs-tools
+          sparse-checkout: scripts/bump-consumer.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Find the newest crypt4gh-rs release
+        id: plan
+        env:
+          TAG_PATTERN: ${{ inputs.tag-pattern }}
+        run: .crypt4gh-rs-tools/scripts/bump-consumer.sh plan
+
+      - name: Skip if a PR for this release already exists
+        id: branch
+        if: steps.plan.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.token || github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          branch="crypt4gh-rs/${TAG}"
+          echo "name=${branch}" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --heads origin "${branch}" >/dev/null; then
+            echo "Branch ${branch} already exists; not opening a second PR."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply the new pin
+        if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false'
+        run: .crypt4gh-rs-tools/scripts/bump-consumer.sh apply "${{ steps.plan.outputs.rev }}"
+
+      - name: Setup
+        if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false' && inputs.setup != ''
+        run: ${{ inputs.setup }}
+
+      - name: Verify
+        if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false'
+        run: ${{ inputs.verify }}
+
+      - name: Open the pull request
+        if: steps.plan.outputs.update == 'true' && steps.branch.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.token || github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          REV: ${{ steps.plan.outputs.rev }}
+          CUR: ${{ steps.plan.outputs.current }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+          VERIFY: ${{ inputs.verify }}
+        run: |
+          set -euo pipefail
+          rm -rf .crypt4gh-rs-tools
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "${BRANCH}"
+          git add -A
+          git commit -m "Move crypt4gh-rs to ${TAG}" -m "Pin ${REV} (was ${CUR}). Opened by the crypt4gh-rs bump workflow."
+          git push origin "${BRANCH}"
+          body=$(printf '%s\n' \
+            "Moves the \`crypt4gh\` pin to [crypt4gh-rs ${TAG}](https://github.com/SynapticFour/crypt4gh-rs/releases/tag/${TAG})." \
+            "" \
+            "- New revision: \`${REV}\`" \
+            "- Previous: \`${CUR}\`" \
+            "- Changes: https://github.com/SynapticFour/crypt4gh-rs/compare/${CUR}...${REV}" \
+            "" \
+            "Before opening this PR the workflow ran, with the new pin:" \
+            "\`\`\`" "${VERIFY}" "\`\`\`" \
+            "" \
+            "Only \`Cargo.toml\` and \`Cargo.lock\` change. Opened by the crypt4gh-rs bump workflow; if this PR was opened with GITHUB_TOKEN, the repository's pull_request CI did not start on its own.")
+          if ! gh pr create --base "${{ github.event.repository.default_branch }}" --head "${BRANCH}" \
+              --title "Move crypt4gh-rs to ${TAG}" --body "${body}"; then
+            echo "::error::Could not open the PR. In this repository, enable Settings > Actions > General > Workflow permissions > 'Allow GitHub Actions to create and approve pull requests', or pass a token. Branch ${BRANCH} is pushed."
+            exit 1
+          fi

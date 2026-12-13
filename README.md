@@ -55,7 +55,19 @@ OpenSSH cases.
 
 ## Releases
 
-Fixes land on `main` and are tagged `v0.4.1-s4.N`. Products move their `rev` to the new tag's
-commit. Report security issues as described in [SECURITY.md](SECURITY.md).
+Fixes land on `main` and are tagged `v0.4.1-s4.N` (a GitHub release creates the tag). Products
+move their `rev` to the new tag's commit automatically: each product calls the reusable workflow
+[`.github/workflows/bump-consumer.yml`](.github/workflows/bump-consumer.yml) on a schedule. When a
+newer tag exists it rewrites the pin with [`scripts/bump-consumer.sh`](scripts/bump-consumer.sh),
+updates `Cargo.lock`, runs the product's own verification command and opens a pull request
+`Move crypt4gh-rs to v0.4.1-s4.N`. Untagged commits on `main` are never picked up.
+
+Each product repository must allow GitHub Actions to create pull requests: in that repository,
+Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve
+pull requests". SynapticFour is a personal account, so this is set per repository, not once for the
+account. Pull requests opened with `GITHUB_TOKEN` do not start the product's `pull_request` CI; the
+verification step covers that, or pass a GitHub App token as the `token` secret.
+
+Report security issues as described in [SECURITY.md](SECURITY.md).
 
 The original upstream README is kept in [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md).
