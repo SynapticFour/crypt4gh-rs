@@ -33,14 +33,14 @@ regex = { version = "1.5", optional = true }
 rpassword = { version = "7", optional = true }
 # Only the scalar engine is used; "simd-unsafe" (default since 0.23) would add unused unsafe code.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
-chacha20poly1305 = "0.11"
-blake2 = { version = "0.11", default-features = false }
-sha2 = "0.11"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
 scrypt = { version = "0.12", default-features = false }
-bcrypt-pbkdf = "0.11"
-aes = { version = "0.9" }
-ctr = { version = "0.10" }
-cbc = { version = "0.2" }
+bcrypt-pbkdf = { version = "0.11", features = ["zeroize"] }
+aes = { version = "0.9", features = ["zeroize"] }
+ctr = { version = "0.10", features = ["zeroize"] }
+cbc = { version = "0.2", features = ["zeroize"] }
 
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
@@ -48,13 +48,17 @@ pretty_env_logger = { version = "0.6", optional = true }
 thiserror = "2"
 # Random keys and nonces come straight from the operating system.
 getrandom = "0.4"
+# Overwrites keys and other secrets in memory once they are no longer needed
+# (GA4GH Crypt4GH spec, section 5.1). The crypto crates above do the same with "zeroize".
+zeroize = "1"
 
 curve25519-dalek = "5.1"
 
 [dev-dependencies]
 testresult = "0.4"
 # Assemble Crypt4GH files packet by packet in tests/spec_conformance.rs.
-chacha20poly1305 = "0.11"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+zeroize = "1"
 pretty_env_logger = "0.6"
 
 # These integration tests drive the crypt4gh binary (CARGO_BIN_EXE_crypt4gh),

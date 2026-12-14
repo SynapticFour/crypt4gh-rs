@@ -15,13 +15,23 @@
 
 use blake2::{Blake2b512, Digest};
 use curve25519_dalek::MontgomeryPoint;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Wrong slice length for a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidLength;
 
+/// An X25519 secret key. Overwritten with zeros when dropped.
 #[derive(Clone)]
 pub struct SecretKey([u8; 32]);
+
+impl Drop for SecretKey {
+	fn drop(&mut self) {
+		self.0.zeroize();
+	}
+}
+
+impl ZeroizeOnDrop for SecretKey {}
 
 impl SecretKey {
 	pub const BYTES: usize = 32;
@@ -73,8 +83,16 @@ impl TryFrom<&[u8]> for PublicKey {
 	}
 }
 
-/// One 32-byte session key.
+/// One 32-byte session key. Overwritten with zeros when dropped.
 pub struct SessionKey([u8; 32]);
+
+impl Drop for SessionKey {
+	fn drop(&mut self) {
+		self.0.zeroize();
+	}
+}
+
+impl ZeroizeOnDrop for SessionKey {}
 
 impl AsRef<[u8; 32]> for SessionKey {
 	fn as_ref(&self) -> &[u8; 32] {
@@ -122,17 +140,18 @@ impl Keypair {
 		client_pk: &PublicKey,
 		server_pk: &PublicKey,
 	) -> (SessionKey, SessionKey) {
-		let shared = other_pk.0.mul_clamped(self.secret.0);
+		let mut shared = other_pk.0.mul_clamped(self.secret.0);
 		let mut hasher = Blake2b512::new();
 		hasher.update(shared.as_bytes());
 		hasher.update(client_pk.as_ref());
 		hasher.update(server_pk.as_ref());
-		let out = hasher.finalize();
-		let mut first = [0u8; 32];
-		let mut second = [0u8; 32];
-		first.copy_from_slice(&out[..32]);
-		second.copy_from_slice(&out[32..]);
-		(SessionKey(first), SessionKey(second))
+		shared.zeroize();
+		let mut out = hasher.finalize();
+		let mut keys = (SessionKey([0u8; 32]), SessionKey([0u8; 32]));
+		keys.0 .0.copy_from_slice(&out[..32]);
+		keys.1 .0.copy_from_slice(&out[32..]);
+		out.as_mut_slice().zeroize();
+		keys
 	}
 }
 

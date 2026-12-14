@@ -119,7 +119,7 @@ fn build_recipients(recipient_pk: &[PathBuf], sk: &[u8]) -> Result<HashSet<Keys>
 
 fn run_encrypt(sk: Option<PathBuf>, recipient_pk: &[PathBuf], range: Option<String>) -> Result<(), Crypt4GHError> {
 	let (range_start, range_span) = parse_range(range)?;
-	let seckey = retrieve_private_key(sk, true)?;
+	let seckey = zeroize::Zeroizing::new(retrieve_private_key(sk, true)?);
 	let recipient_keys = build_recipients(recipient_pk, &seckey)?;
 
 	if recipient_keys.is_empty() {

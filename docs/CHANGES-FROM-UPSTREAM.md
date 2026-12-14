@@ -94,5 +94,12 @@ round trips, re-wrapping, ranges and region tickets.
   - Header packets are read as they arrive instead of allocating their announced length.
   - Edit-list files written and rearranged by the Python reference 1.8.6 decrypt
     (`tests/interop.rs`), and the Python reference decrypts files this crate rearranges.
+- **Secrets are wiped from memory** (spec 5.1: keys "should also be securely erased as soon as
+  they are no longer needed"). `Keys` overwrites `privkey` when dropped, and its `Debug` output
+  no longer shows it. The X25519 secret and session keys, the Diffie-Hellman result, data and
+  derived keys, passphrases, decrypted private-key blobs, decrypted header packets and the text
+  of private key files are wiped after use, and the RustCrypto cipher states with their
+  `zeroize` features. Copies that callers make, and copies the compiler makes on the stack, are
+  outside this crate's reach. `tests/zeroize.rs` checks that the key types are `ZeroizeOnDrop`.
 
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).
