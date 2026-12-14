@@ -287,7 +287,8 @@ fn parse_ssh_private_key(
 			return Err(Crypt4GHError::InvalidSSHKey);
 		}
 
-		let passphrase = callback.map_err(|e| Crypt4GHError::NoPassphrase(e.into()))?; // TODO: Just check for passphrase being null since callback is gone?
+		// The callback already returns a Crypt4GHError; wrapping it again in NoPassphrase added nothing.
+		let passphrase = callback?;
 
 		let dklen = get_derived_key_length(&ciphername)?;
 		log::debug!("Derived Key len: {}", dklen);
