@@ -30,6 +30,7 @@ use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
 use crate::error::Crypt4GHError;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Generate and parse a `Crypt4GH` header.
 pub mod header;
@@ -143,8 +144,8 @@ impl<'a, W: Write> WriteInfo<'a, W> {
 	}
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone)]
-/// Key information.
+#[derive(PartialEq, Eq, Hash, Clone)]
+/// Key information. `privkey` is overwritten with zeros when the value is dropped.
 pub struct Keys {
 	/// Method used for the key encryption.
 	/// > Only method 0 is supported.
@@ -153,6 +154,25 @@ pub struct Keys {
 	pub privkey: Vec<u8>,
 	/// Public key of the recipient (the key you want to encrypt for).
 	pub recipient_pubkey: Vec<u8>,
+}
+
+impl Drop for Keys {
+	fn drop(&mut self) {
+		self.privkey.zeroize();
+	}
+}
+
+impl zeroize::ZeroizeOnDrop for Keys {}
+
+/// Shows the method and the public key, never the secret key.
+impl std::fmt::Debug for Keys {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Keys")
+			.field("method", &self.method)
+			.field("privkey", &format_args!("<{} bytes, redacted>", self.privkey.len()))
+			.field("recipient_pubkey", &self.recipient_pubkey)
+			.finish()
+	}
 }
 
 /// Reads from the `read_buffer` and writes the encrypted data to `write_buffer`.
@@ -189,10 +209,10 @@ pub fn encrypt<R: Read, W: Write>(
 
 	log::info!("Creating Crypt4GH header");
 
-	let mut session_key = [0_u8; 32];
-	keys::random_bytes(&mut session_key)?;
+	let mut session_key = Zeroizing::new([0_u8; 32]);
+	keys::random_bytes(session_key.as_mut_slice())?;
 
-	let header_bytes = encrypt_header(recipient_keys, &Some(session_key))?;
+	let header_bytes = encrypt_header(recipient_keys, &Some(*session_key))?;
 
 	log::debug!("header length: {}", header_bytes.len());
 
@@ -204,7 +224,7 @@ pub fn encrypt<R: Read, W: Write>(
 
 	// SynapticFour: one fresh random nonce per segment (Crypt4GH spec 3.3).
 	// Upstream drew a single nonce here and reused it for every segment.
-	let key = Key::from(session_key);
+	let key = Zeroizing::new(Key::from(*session_key));
 	let fresh_nonce = || -> Result<Nonce, Crypt4GHError> {
 		let mut nonce = Nonce::default();
 		keys::random_bytes(&mut nonce)?;
@@ -268,17 +288,14 @@ pub fn encrypt_header(
 ) -> Result<Vec<u8>, Crypt4GHError> {
 	let encryption_method = 0;
 
-	let session_key_or_new = session_key.map_or_else(
-		|| {
-			let mut session_key = [0_u8; 32];
-			keys::random_bytes(&mut session_key).map_err(|_| Crypt4GHError::NoKey)?;
+	let mut session_key_or_new = Zeroizing::new([0_u8; 32]);
+	match session_key {
+		Some(key) => session_key_or_new.copy_from_slice(key),
+		None => keys::random_bytes(session_key_or_new.as_mut_slice()).map_err(|_| Crypt4GHError::NoKey)?,
+	}
 
-			Ok::<_, Crypt4GHError>(session_key)
-		},
-		Ok,
-	)?;
-
-	let header_content = header::make_packet_data_enc(encryption_method, &session_key_or_new);
+	// The packet holds the session key in plain text until it is encrypted.
+	let header_content = Zeroizing::new(header::make_packet_data_enc(encryption_method, &session_key_or_new));
 	let header_packets = header::encrypt(&header_content, recipient_keys)?;
 	let header_bytes = header::serialize(header_packets);
 	Ok(header_bytes)
@@ -325,6 +342,7 @@ pub fn decrypt<R: Read, W: Write>(
 		data_enc_packets: session_keys,
 		edit_list_packet: edit_list,
 	} = header::deconstruct_header_body(encrypted_packets, keys, sender_pubkey)?;
+	let session_keys = Zeroizing::new(session_keys);
 
 	range_span.map_or_else(
 		|| {
@@ -516,7 +534,7 @@ fn decrypt_block(ciphersegment: &[u8], session_keys: &[Vec<u8>]) -> Result<Vec<u
 		.iter()
 		.find_map(|key| {
 			// A session key of the wrong length cannot decrypt anything; skip it.
-			let key = Key::try_from(key.as_slice()).ok()?;
+			let key = Zeroizing::new(Key::try_from(key.as_slice()).ok()?);
 			let nonce = Nonce::from(nonce_bytes);
 			ChaCha20Poly1305::new(&key).decrypt(&nonce, data).ok()
 		})

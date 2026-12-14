@@ -4,6 +4,7 @@ use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::le_u32;
 
@@ -42,7 +43,8 @@ impl HeaderPacketType {
 }
 
 struct HeaderPackets {
-	data_enc_packets: Vec<Vec<u8>>,
+	/// Bodies of data_encryption_parameters packets (method and session key); wiped on drop.
+	data_enc_packets: Zeroizing<Vec<Vec<u8>>>,
 	edit_list_packet: Option<Vec<u8>>,
 }
 
@@ -112,7 +114,7 @@ fn encrypt_x25519_chacha20_poly1305(
 
 	let keypair = Keypair::from(server_sk);
 	let server_session_keys = keypair.session_keys_from(&client_pk);
-	let shared_key = Key::from(*server_session_keys.rx.as_ref());
+	let shared_key = Zeroizing::new(Key::from(*server_session_keys.rx.as_ref()));
 
 	let cipher = ChaCha20Poly1305::new(&shared_key);
 
@@ -229,7 +231,7 @@ fn decrypt_x25519_chacha20_poly1305(
 
 	let keypair = Keypair::from(client_sk);
 	let client_session_keys = keypair.session_keys_to(&server_pk);
-	let shared_key = Key::from(*client_session_keys.tx.as_ref());
+	let shared_key = Zeroizing::new(Key::from(*client_session_keys.tx.as_ref()));
 
 	let cipher = ChaCha20Poly1305::new(&shared_key);
 
@@ -244,12 +246,14 @@ fn decrypt_x25519_chacha20_poly1305(
 	Ok(plaintext)
 }
 
+/// Splits decrypted header packets by type. The input is wiped: it holds session keys.
 fn partition_packets(packets: Vec<Vec<u8>>) -> Result<HeaderPackets, Crypt4GHError> {
-	let mut enc_packets = Vec::new();
+	let mut packets = Zeroizing::new(packets);
+	let mut enc_packets = Zeroizing::new(Vec::new());
 	let mut edits = None;
 
-	for packet in packets {
-		let packet_type = HeaderPacketType::from_bytes(&packet).ok_or(Crypt4GHError::InvalidPacketType)?;
+	for packet in packets.iter() {
+		let packet_type = HeaderPacketType::from_bytes(packet).ok_or(Crypt4GHError::InvalidPacketType)?;
 
 		match packet_type {
 			HeaderPacketType::DataEnc => {
@@ -263,6 +267,7 @@ fn partition_packets(packets: Vec<Vec<u8>>) -> Result<HeaderPackets, Crypt4GHErr
 			},
 		}
 	}
+	packets.zeroize();
 
 	Ok(HeaderPackets {
 		data_enc_packets: enc_packets,
@@ -322,8 +327,8 @@ pub fn deconstruct_header_body(
 	}
 
 	let session_keys = data_enc_packets
-		.into_iter()
-		.map(|d| parse_enc_packet(&d))
+		.iter()
+		.map(|d| parse_enc_packet(d))
 		.collect::<Result<Vec<_>, Crypt4GHError>>()?;
 
 	let edit_list = match edit_list_packet {
@@ -375,13 +380,14 @@ pub fn reencrypt(
 	log::info!("Reencrypting the header");
 
 	let (decrypted_packets, mut ignored_packets) = decrypt(header_packets, keys, &None);
+	let decrypted_packets = Zeroizing::new(decrypted_packets);
 
 	if decrypted_packets.is_empty() {
 		Err(Crypt4GHError::NoValidHeaderPacket)
 	} else {
 		let mut packets = Vec::new();
-		for packet in decrypted_packets {
-			packets.extend(encrypt(&packet, recipient_keys)?);
+		for packet in decrypted_packets.iter() {
+			packets.extend(encrypt(packet, recipient_keys)?);
 		}
 
 		if !trim {
@@ -567,18 +573,20 @@ pub fn rearrange<'a>(
 
 	log::info!("Reencrypting all packets");
 
-	let mut packets = data_enc_packets
-		.into_iter()
-		.map(|packet| [HeaderPacketType::DataEnc.to_bytes(), packet].concat())
-		.collect::<Vec<Vec<u8>>>();
+	let mut packets = Zeroizing::new(
+		data_enc_packets
+			.iter()
+			.map(|packet| [HeaderPacketType::DataEnc.to_bytes(), packet.clone()].concat())
+			.collect::<Vec<Vec<u8>>>(),
+	);
 
 	packets.push(edit_packet);
 
 	let hash_keys = keys.into_iter().collect::<HashSet<Keys>>();
 
 	let final_packets = packets
-		.into_iter()
-		.map(|packet| encrypt(&packet, &hash_keys).map(|encrypted_packets| encrypted_packets.concat()))
+		.iter()
+		.map(|packet| encrypt(packet, &hash_keys).map(|encrypted_packets| encrypted_packets.concat()))
 		.collect::<Result<Vec<Vec<u8>>, Crypt4GHError>>()?;
 
 	Ok((final_packets, segment_oracle))

@@ -24,6 +24,7 @@ use curve25519_dalek::edwards::CompressedEdwardsY;
 use sha2::{Digest, Sha512};
 
 use crate::error::Crypt4GHError;
+use zeroize::{Zeroize, Zeroizing};
 
 const C4GH_MAGIC_WORD: &[u8; 7] = b"c4gh-v1";
 const SSH_MAGIC_WORD: &[u8; 15] = b"openssh-key-v1\x00";
@@ -63,7 +64,10 @@ where
 
 fn load_from_pem(filepath: &PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 	// Read lines
-	let lines = read_lines(filepath).map_err(|e| Crypt4GHError::ReadLinesError(filepath.to_owned(), Box::new(e)))?;
+	// Private key files are read here too, so the text is wiped after decoding.
+	let lines = Zeroizing::new(
+		read_lines(filepath).map_err(|e| Crypt4GHError::ReadLinesError(filepath.to_owned(), Box::new(e)))?,
+	);
 
 	// Check format
 	if lines.len() < 3 {
@@ -75,8 +79,9 @@ fn load_from_pem(filepath: &PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 	}
 
 	// Decode with base64
+	let body = Zeroizing::new(lines[1..lines.len() - 1].join(""));
 	general_purpose::STANDARD
-		.decode(lines[1..lines.len() - 1].join(""))
+		.decode(body.as_bytes())
 		.map_err(move |e| Crypt4GHError::BadBase64Error(e.into()))
 }
 
@@ -112,8 +117,8 @@ fn derive_key(
 	salt: Option<Vec<u8>>,
 	rounds: Option<u32>,
 	dklen: usize,
-) -> Result<Vec<u8>, Crypt4GHError> {
-	let mut output = vec![0_u8; dklen];
+) -> Result<Zeroizing<Vec<u8>>, Crypt4GHError> {
+	let mut output = Zeroizing::new(vec![0_u8; dklen]);
 
 	// A password-derived key without a salt (or, for bcrypt, without rounds) is weak.
 	// Refuse it instead of falling back to an empty salt or zero rounds.
@@ -175,10 +180,10 @@ fn parse_c4gh_private_key(
 		String::from_utf8(decode_string_c4gh(&mut stream)?).map_err(|e| Crypt4GHError::BadCiphername(e.to_string()))?;
 	log::debug!("Ciphername: {}", ciphername);
 
-	let private_data = decode_string_c4gh(&mut stream)?;
+	let private_data = Zeroizing::new(decode_string_c4gh(&mut stream)?);
 
 	if ciphername == "none" {
-		return Ok(private_data);
+		return Ok(private_data.to_vec());
 	}
 
 	// Else, the data was encrypted
@@ -186,7 +191,7 @@ fn parse_c4gh_private_key(
 		return Err(Crypt4GHError::BadCiphername(ciphername));
 	}
 
-	let passphrase = callback?;
+	let passphrase = Zeroizing::new(callback?);
 
 	let shared_key = derive_key(&kdfname, &passphrase, salt, rounds, 32)?;
 	log::debug!("Nonce: {:02x?}", &private_data[0..12]);
@@ -195,7 +200,8 @@ fn parse_c4gh_private_key(
 		return Err(Crypt4GHError::InvalidKeyFormat);
 	}
 	let nonce = chacha20poly1305::Nonce::try_from(&private_data[0..12]).map_err(|_| Crypt4GHError::NoNonce)?;
-	let key = chacha20poly1305::Key::try_from(shared_key.as_slice()).map_err(|_| Crypt4GHError::BadKey)?;
+	let key =
+		Zeroizing::new(chacha20poly1305::Key::try_from(shared_key.as_slice()).map_err(|_| Crypt4GHError::BadKey)?);
 	let encrypted_data = &private_data[12..];
 
 	// SynapticFour: decrypt and check the Poly1305 tag. Upstream called
@@ -271,7 +277,7 @@ fn parse_ssh_private_key(
 	decode_string_ssh(&mut stream)?;
 
 	// Padded list of private keys
-	let private_ciphertext = decode_string_ssh(&mut stream)?;
+	let private_ciphertext = Zeroizing::new(decode_string_ssh(&mut stream)?);
 
 	// There should be no more data to read
 	if stream.read_exact(&mut [0_u8; 1]).is_ok() {
@@ -288,14 +294,14 @@ fn parse_ssh_private_key(
 		}
 
 		// The callback already returns a Crypt4GHError; wrapping it again in NoPassphrase added nothing.
-		let passphrase = callback?;
+		let passphrase = Zeroizing::new(callback?);
 
 		let dklen = get_derived_key_length(&ciphername)?;
 		log::debug!("Derived Key len: {}", dklen);
 
 		let derived_key = derive_key(&kdfname, &passphrase, salt, rounds, dklen)?;
 
-		let private_data = decipher(&ciphername, &derived_key, &private_ciphertext)?;
+		let private_data = Zeroizing::new(decipher(&ciphername, &derived_key, &private_ciphertext)?);
 		get_skpk_from_decrypted_private_blob(&private_data)
 	}
 }
@@ -394,7 +400,7 @@ fn get_skpk_from_decrypted_private_blob(blob: &[u8]) -> Result<([u8; 32], [u8; 3
 	decode_string_ssh(&mut stream)?; // ignore key name
 	decode_string_ssh(&mut stream)?; // ignore pubkey
 
-	let skpk = decode_string_ssh(&mut stream)?;
+	let skpk = Zeroizing::new(decode_string_ssh(&mut stream)?);
 	if skpk.len() != 64 {
 		return Err(Crypt4GHError::InvalidKeyFormat);
 	}
@@ -416,7 +422,7 @@ fn get_skpk_from_decrypted_private_blob(blob: &[u8]) -> Result<([u8; 32], [u8; 3
 /// or if the key is not one of the two supported formats. Returns the decode key.
 /// If the key is encrypted, passphrase should return the passphrase of the key.
 pub fn get_private_key(key_path: PathBuf, passphrase: Result<String, Crypt4GHError>) -> Result<Vec<u8>, Crypt4GHError> {
-	let data = load_from_pem(&key_path)?;
+	let data = Zeroizing::new(load_from_pem(&key_path)?);
 
 	if data.starts_with(C4GH_MAGIC_WORD) {
 		log::info!("Loading a Crypt4GH private key");
@@ -431,8 +437,10 @@ pub fn get_private_key(key_path: PathBuf, passphrase: Result<String, Crypt4GHErr
 		stream
 			.read_exact(&mut [0_u8; SSH_MAGIC_WORD.len()])
 			.map_err(|e| Crypt4GHError::ReadMagicWord(e.into()))?;
-		let (seckey, pubkey) = parse_ssh_private_key(stream, passphrase)?;
-		Ok([seckey, pubkey].concat())
+		let (mut seckey, pubkey) = parse_ssh_private_key(stream, passphrase)?;
+		let skpk = [seckey, pubkey].concat();
+		seckey.zeroize();
+		Ok(skpk)
 	} else {
 		Err(Crypt4GHError::InvalidKeyFormat)
 	}
@@ -520,9 +528,10 @@ fn convert_ed25519_sk_to_curve25519(ed25519_sk: &[u8]) -> Result<[u8; 32], Crypt
 	if ed25519_sk.len() != 32 {
 		return Err(Crypt4GHError::ConversionFailed);
 	}
-	let digest = Sha512::digest(ed25519_sk);
+	let mut digest = Sha512::digest(ed25519_sk);
 	let mut curve_sk = [0_u8; 32];
 	curve_sk.copy_from_slice(&digest[..32]);
+	digest.as_mut_slice().zeroize();
 	curve_sk[0] &= 248;
 	curve_sk[31] &= 127;
 	curve_sk[31] |= 64;
@@ -535,11 +544,10 @@ fn convert_ed25519_sk_to_curve25519(ed25519_sk: &[u8]) -> Result<[u8; 32], Crypt
 /// The resulting private key has a length of 64. The first 32 bytes belong to the secret key,
 /// the last 32 bytes belong to the public key.
 pub fn generate_private_key() -> Result<Vec<u8>, Crypt4GHError> {
-	let mut seckey = vec![0_u8; 32];
+	let mut seckey = Zeroizing::new(vec![0_u8; 32]);
 	random_bytes(&mut seckey)?;
 	let pubkey = get_public_key_from_private_key(&seckey)?;
-	assert_eq!(seckey.len(), pubkey.len());
-	Ok([seckey, pubkey].concat())
+	Ok([seckey.as_slice(), pubkey.as_slice()].concat())
 }
 
 /// Generates a pair of `Crypt4GH` keys.
@@ -554,7 +562,7 @@ pub fn generate_keys(
 	passphrase: Result<String, Crypt4GHError>,
 	comment: Option<String>,
 ) -> Result<(), Crypt4GHError> {
-	let skpk = generate_private_key()?;
+	let skpk = Zeroizing::new(generate_private_key()?);
 
 	// set_readonly(false) used to follow here; on Unix it makes the file
 	// world-writable. The default permissions of File::create are kept.
@@ -573,10 +581,12 @@ pub fn generate_keys(
 	let mut sk_file = File::create(seckey).unwrap();
 
 	// Write secret key
-	let sk_encrypted = encode_private_key(sk, &passphrase?, comment)?;
+	let passphrase = Zeroizing::new(passphrase?);
+	// Not encrypted when the passphrase is empty, so wiped as well.
+	let sk_encrypted = Zeroizing::new(encode_private_key(sk, &passphrase, comment)?);
 	sk_file.write_all(b"-----BEGIN CRYPT4GH PRIVATE KEY-----\n").unwrap();
 	sk_file
-		.write_all(general_purpose::STANDARD.encode(sk_encrypted).as_bytes())
+		.write_all(Zeroizing::new(general_purpose::STANDARD.encode(sk_encrypted.as_slice())).as_bytes())
 		.unwrap();
 	sk_file.write_all(b"\n-----END CRYPT4GH PRIVATE KEY-----\n").unwrap();
 
@@ -623,7 +633,8 @@ fn encode_private_key(skpk: &[u8], passphrase: &str, comment: Option<String>) ->
 		random_bytes(&mut nonce)?;
 
 		let derived_key = derive_key(kdfname, passphrase, Some(salt.clone()), Some(rounds), 32)?;
-		let key = chacha20poly1305::Key::try_from(derived_key.as_slice()).map_err(|_| Crypt4GHError::BadKey)?;
+		let key =
+			Zeroizing::new(chacha20poly1305::Key::try_from(derived_key.as_slice()).map_err(|_| Crypt4GHError::BadKey)?);
 
 		// 32-byte secret key + 16-byte Poly1305 tag.
 		let encrypted_key = ChaCha20Poly1305::new(&key)
