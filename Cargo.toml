@@ -43,7 +43,7 @@ cbc = { version = "0.2" }
 
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
-pretty_env_logger = { version = "0.5", optional = true }
+pretty_env_logger = { version = "0.6", optional = true }
 thiserror = "1"
 # Random keys and nonces come straight from the operating system.
 getrandom = "0.4"
@@ -54,7 +54,7 @@ curve25519-dalek = "5.1"
 testresult = "0.4"
 # Assemble Crypt4GH files packet by packet in tests/spec_conformance.rs.
 chacha20poly1305 = "0.11"
-pretty_env_logger = "0.5"
+pretty_env_logger = "0.6"
 
 # These integration tests drive the crypt4gh binary (CARGO_BIN_EXE_crypt4gh),
 # so they need `--features bin`. CI runs `cargo test --features bin`.
