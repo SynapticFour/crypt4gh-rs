@@ -1,13 +1,8 @@
 use std::collections::HashSet;
 
-use aead::consts::U32;
-use aead::generic_array::GenericArray;
-
 use chacha20poly1305::aead::Aead;
-use chacha20poly1305::aead::OsRng;
-use chacha20poly1305::{self, aead, AeadCore, ChaCha20Poly1305, KeyInit};
+use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
-//use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 
 use crate::{le_u32, le_u64};
@@ -112,13 +107,14 @@ fn encrypt_x25519_chacha20_poly1305(
 	);
 
 	// TODO: Make sure this doesn't exceed 2^32 executions, otherwise implement a counter and/or other countermeasures against repeats
-	let nonce = ChaCha20Poly1305::generate_nonce(OsRng);
+	let mut nonce = Nonce::default();
+	crate::keys::random_bytes(&mut nonce)?;
 
 	let keypair = Keypair::from(server_sk);
 	let server_session_keys = keypair.session_keys_from(&client_pk);
-	let shared_key = GenericArray::<u8, U32>::from_slice(server_session_keys.rx.as_ref().as_slice());
+	let shared_key = Key::from(*server_session_keys.rx.as_ref());
 
-	let cipher = ChaCha20Poly1305::new(shared_key);
+	let cipher = ChaCha20Poly1305::new(&shared_key);
 
 	let ciphertext = cipher
 		.encrypt(&nonce, data)
@@ -200,7 +196,6 @@ fn decrypt_packet(packet: &[u8], keys: &[Keys], sender_pubkey: &Option<Vec<u8>>)
 				//log::debug!("Decrypting packet: {:?}\n into plaintext packet: {:?}\n", &packet[8..], &plaintext_packet);
 				return plaintext_packet;
 			},
-			1 => unimplemented!("AES-256-GCM support is not implemented"),
 			n => return Err(Crypt4GHError::BadHeaderEncryptionMethod(n)),
 		}
 	}
@@ -212,13 +207,20 @@ fn decrypt_x25519_chacha20_poly1305(
 	privkey: &[u8],
 	sender_pubkey: &Option<Vec<u8>>,
 ) -> Result<Vec<u8>, Crypt4GHError> {
-	let peer_pubkey = &encrypted_part[0..32]; //PublicKey::BYTES];
+	// 32-byte peer public key + 12-byte nonce, then ciphertext and tag.
+	if encrypted_part.len() < 44 {
+		return Err(Crypt4GHError::UnableToDecryptBlock(
+			encrypted_part.to_vec(),
+			"header packet too short".to_string(),
+		));
+	}
+	let peer_pubkey = &encrypted_part[0..32];
 
 	if sender_pubkey.is_some() && sender_pubkey.clone().unwrap().as_slice() != peer_pubkey {
 		return Err(Crypt4GHError::InvalidPeerPubPkey);
 	}
 
-	let nonce = GenericArray::from_slice(&encrypted_part[32..44]);
+	let nonce = Nonce::try_from(&encrypted_part[32..44]).map_err(|_| Crypt4GHError::NoNonce)?;
 	let packet_data = &encrypted_part[44..];
 
 	let client_sk =
@@ -227,16 +229,16 @@ fn decrypt_x25519_chacha20_poly1305(
 
 	let keypair = Keypair::from(client_sk);
 	let client_session_keys = keypair.session_keys_to(&server_pk);
-	let shared_key = GenericArray::<u8, U32>::from_slice(client_session_keys.tx.as_ref().as_slice());
+	let shared_key = Key::from(*client_session_keys.tx.as_ref());
 
-	let cipher = ChaCha20Poly1305::new(shared_key);
+	let cipher = ChaCha20Poly1305::new(&shared_key);
 
 	log::debug!("    peer pubkey: {:02x?}", peer_pubkey);
 	log::debug!("    nonce: {:02x?}", nonce);
 	log::debug!("    encrypted data ({}): {:02x?}", packet_data.len(), packet_data);
 
 	let plaintext = cipher
-		.decrypt(nonce, packet_data)
+		.decrypt(&nonce, packet_data)
 		.map_err(|err| Crypt4GHError::UnableToDecryptBlock(packet_data.to_vec(), err.to_string()))?;
 
 	Ok(plaintext)

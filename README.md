@@ -33,12 +33,14 @@ Listed with reasons in [docs/CHANGES-FROM-UPSTREAM.md](docs/CHANGES-FROM-UPSTREA
   breaks ChaCha20-Poly1305);
 - passphrase-protected Crypt4GH keys are decrypted with a tag check, so a wrong passphrase is an
   error instead of a wrong key;
-- passphrase-protected OpenSSH keys load (big-endian AES-CTR counter), and a wrong passphrase is an
-  error instead of a panic;
+- passphrase-protected OpenSSH keys load with every AES cipher (big-endian AES-CTR counter, AES-CBC),
+  and a wrong passphrase is an error instead of a panic;
 - OpenSSH ed25519 keys are converted to X25519 as libsodium does;
 - ranged decryption (`range_start`, `range_span`) returns the requested bytes;
 - no secret key material in logs;
-- `curve25519-dalek` 5.1, no GPL dependency, command-line dependencies optional.
+- random bytes straight from the operating system; malformed keys are errors, not panics;
+- `curve25519-dalek` 5.1 and the current RustCrypto crates, no GPL dependency, command-line
+  dependencies optional.
 
 The file format is unchanged: keys and files from other Crypt4GH implementations stay readable.
 `tests/interop.rs` checks files and keys written by the Python reference implementation.

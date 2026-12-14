@@ -2,30 +2,23 @@
 #![warn(rustdoc::missing_doc_code_examples)]
 
 use crate::le_u32;
-use aes::cipher::{generic_array::GenericArray, StreamCipher};
+use aes::cipher::block_padding::NoPadding;
+use aes::cipher::{BlockModeDecrypt, StreamCipher};
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Cursor, Read, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use base64::engine::general_purpose;
 use base64::Engine;
 
-use lazy_static::lazy_static;
-
-use rand::{Rng, RngCore, SeedableRng};
-use rand_chacha;
-
 use crate::kx::{Keypair, SecretKey};
 
-use aes::cipher::consts::U48;
 use aes::cipher::{KeyInit, KeyIvInit};
 use chacha20poly1305::aead::Aead;
-use chacha20poly1305::aead::OsRng;
 use chacha20poly1305::{self, ChaCha20Poly1305};
-
-use ctr;
 
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use sha2::{Digest, Sha512};
@@ -35,32 +28,30 @@ use crate::error::Crypt4GHError;
 const C4GH_MAGIC_WORD: &[u8; 7] = b"c4gh-v1";
 const SSH_MAGIC_WORD: &[u8; 15] = b"openssh-key-v1\x00";
 
-lazy_static! {
-	static ref KDFS: HashMap<&'static str, (usize, u32)> = [
+static KDFS: LazyLock<HashMap<&'static str, (usize, u32)>> = LazyLock::new(|| {
+	[
 		("scrypt", (16, 0)),
 		("bcrypt", (16, 100)),
 		("pbkdf2_hmac_sha256", (16, 100_000)),
 	]
-	.iter()
-	.copied()
-	.collect();
-}
+	.into_iter()
+	.collect()
+});
 
-lazy_static! {
-	static ref CIPHER_INFO: HashMap<&'static str, (u64, u64)> = [
+/// OpenSSH ciphers for encrypted private keys: (IV length, key length).
+/// 3des-cbc and blowfish-cbc are not supported.
+static CIPHER_INFO: LazyLock<HashMap<&'static str, (u64, u64)>> = LazyLock::new(|| {
+	[
 		("aes128-ctr", (16, 16)),
 		("aes192-ctr", (16, 24)),
 		("aes256-ctr", (16, 32)),
 		("aes128-cbc", (16, 16)),
 		("aes192-cbc", (16, 24)),
 		("aes256-cbc", (16, 32)),
-		("3des-cbc",   ( 8, 24)),
-		//("blowfish-cbc", (8, 16)),
 	]
-	.iter()
-	.copied()
-	.collect();
-}
+	.into_iter()
+	.collect()
+});
 
 fn read_lines(filename: &PathBuf) -> Result<Vec<String>, Crypt4GHError>
 where
@@ -129,8 +120,8 @@ fn derive_key(
 	match alg {
 		"scrypt" => {
 			let salt = salt.filter(|s| !s.is_empty()).ok_or(Crypt4GHError::ScryptParamsError)?;
-			// TODO: Is dklen the right key length always?
-			let params = scrypt::Params::new(14, 8, 1, dklen).map_err(|_| Crypt4GHError::ScryptParamsError)?;
+			// The output length is the length of `output` (dklen).
+			let params = scrypt::Params::new(14, 8, 1).map_err(|_| Crypt4GHError::ScryptParamsError)?;
 			scrypt::scrypt(passphrase.as_bytes(), &salt, &params, &mut output)
 				.map_err(|_| Crypt4GHError::ScryptParamsError)?
 		},
@@ -140,7 +131,6 @@ fn derive_key(
 			bcrypt_pbkdf::bcrypt_pbkdf(passphrase.as_bytes(), &salt, rounds, &mut output)
 				.map_err(|_| Crypt4GHError::BcryptPBKDFError)?
 		},
-		"pbkdf2_hmac_sha256" => unimplemented!(),
 		unsupported_alg => return Err(Crypt4GHError::UnsupportedKdf(unsupported_alg.into())),
 	};
 
@@ -201,15 +191,18 @@ fn parse_c4gh_private_key(
 	let shared_key = derive_key(&kdfname, &passphrase, salt, rounds, 32)?;
 	log::debug!("Nonce: {:02x?}", &private_data[0..12]);
 
-	let nonce = chacha20poly1305::Nonce::from_slice(&private_data[0..12]);
-	let key = chacha20poly1305::Key::from_slice(&shared_key);
+	if private_data.len() < 12 {
+		return Err(Crypt4GHError::InvalidKeyFormat);
+	}
+	let nonce = chacha20poly1305::Nonce::try_from(&private_data[0..12]).map_err(|_| Crypt4GHError::NoNonce)?;
+	let key = chacha20poly1305::Key::try_from(shared_key.as_slice()).map_err(|_| Crypt4GHError::BadKey)?;
 	let encrypted_data = &private_data[12..];
 
 	// SynapticFour: decrypt and check the Poly1305 tag. Upstream called
 	// `encrypt` here, which returns the right 32 bytes for the right passphrase
 	// but never checks the tag, so a wrong passphrase gave a wrong key silently.
-	let privkey_plain = ChaCha20Poly1305::new(key)
-		.decrypt(nonce, encrypted_data)
+	let privkey_plain = ChaCha20Poly1305::new(&key)
+		.decrypt(&nonce, encrypted_data)
 		.map_err(|_| Crypt4GHError::InvalidKeyFormat)?;
 
 	Ok(privkey_plain)
@@ -333,56 +326,43 @@ fn decipher(ciphername: &str, data: &[u8], private_ciphertext: &[u8]) -> Result<
 	// Get params
 	let key = &data[..*keylen as usize];
 	let iv = &data[*keylen as usize..];
-	let iv_ga = GenericArray::from_slice(iv);
+	let bad = || Crypt4GHError::BadCiphername(ciphername.into());
 
-	let mut reader: Vec<u8> = vec![];
-	let output = vec![0_u8; private_ciphertext.len()];
+	let mut output = private_ciphertext.to_vec();
 
-	BufReader::new(private_ciphertext).read_to_end(&mut reader)?;
-	let mut writer = BufWriter::new(output);
-
-	// log::debug!("Input ciphername is: {}", ciphername);
-	// log::debug!("Private ciphertext is: {:#?}", private_ciphertext);
-
-	// Decipher
+	// OpenSSH pads the private section itself, so CBC runs without padding.
 	match ciphername {
-		"aes128-ctr" => {
-			type Aes128Ctr = ctr::Ctr128BE<aes::Aes128Enc>;
-			let mut cipher = Aes128Ctr::new(key.into(), iv_ga);
-			cipher
-				.apply_keystream_b2b(&reader, writer.get_mut())
-				.map_err(|_| Crypt4GHError::BadCiphername(String::from("aes128-ctr")))?
-		},
-		"aes192-ctr" => {
-			type Aes192Ctr = ctr::Ctr128BE<aes::Aes192Enc>;
-			let mut cipher = Aes192Ctr::new(key.into(), iv_ga);
-			cipher
-				.apply_keystream_b2b(&reader, writer.get_mut())
-				.map_err(|_| Crypt4GHError::BadCiphername(String::from("aes192-ctr")))?
-		},
-		"aes256-ctr" => {
-			type Aes256Ctr = ctr::Ctr128BE<aes::Aes256Enc>;
-			let mut cipher = Aes256Ctr::new(key.into(), iv_ga);
-			cipher
-				.apply_keystream_b2b(&reader, writer.get_mut())
-				.map_err(|_| Crypt4GHError::BadCiphername(String::from("aes256-ctr")))?
-		},
+		"aes128-ctr" => ctr::Ctr128BE::<aes::Aes128>::new_from_slices(key, iv)
+			.map_err(|_| bad())?
+			.apply_keystream(&mut output),
+		"aes192-ctr" => ctr::Ctr128BE::<aes::Aes192>::new_from_slices(key, iv)
+			.map_err(|_| bad())?
+			.apply_keystream(&mut output),
+		"aes256-ctr" => ctr::Ctr128BE::<aes::Aes256>::new_from_slices(key, iv)
+			.map_err(|_| bad())?
+			.apply_keystream(&mut output),
 		"aes128-cbc" => {
-			todo!();
+			cbc::Decryptor::<aes::Aes128>::new_from_slices(key, iv)
+				.map_err(|_| bad())?
+				.decrypt_padded::<NoPadding>(&mut output)
+				.map_err(|_| bad())?;
 		},
 		"aes192-cbc" => {
-			todo!();
+			cbc::Decryptor::<aes::Aes192>::new_from_slices(key, iv)
+				.map_err(|_| bad())?
+				.decrypt_padded::<NoPadding>(&mut output)
+				.map_err(|_| bad())?;
 		},
 		"aes256-cbc" => {
-			todo!();
+			cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
+				.map_err(|_| bad())?
+				.decrypt_padded::<NoPadding>(&mut output)
+				.map_err(|_| bad())?;
 		},
-		"3des-cbc" => unimplemented!(),
-		unknown_cipher => return Err(Crypt4GHError::BadCiphername(unknown_cipher.into())),
+		_ => return Err(bad()),
 	}
 
-	writer
-		.into_inner()
-		.map_err(|err| Crypt4GHError::IoError(err.into_error()))
+	Ok(output)
 }
 
 fn block_size(ciphername: &str) -> Result<usize, Crypt4GHError> {
@@ -554,7 +534,8 @@ fn convert_ed25519_sk_to_curve25519(ed25519_sk: &[u8]) -> Result<[u8; 32], Crypt
 /// The resulting private key has a length of 64. The first 32 bytes belong to the secret key,
 /// the last 32 bytes belong to the public key.
 pub fn generate_private_key() -> Result<Vec<u8>, Crypt4GHError> {
-	let seckey = ChaCha20Poly1305::generate_key(OsRng).to_vec();
+	let mut seckey = vec![0_u8; 32];
+	random_bytes(&mut seckey)?;
 	let pubkey = get_public_key_from_private_key(&seckey)?;
 	assert_eq!(seckey.len(), pubkey.len());
 	Ok([seckey, pubkey].concat())
@@ -606,6 +587,11 @@ pub fn generate_keys(
 	Ok(())
 }
 
+/// Fills `buf` from the operating system's random number generator.
+pub(crate) fn random_bytes(buf: &mut [u8]) -> Result<(), Crypt4GHError> {
+	getrandom::fill(buf).map_err(|_| Crypt4GHError::NoRandomNonce)
+}
+
 fn encode_string_c4gh(s: Option<&[u8]>) -> Vec<u8> {
 	let string = s.unwrap_or(b"none");
 	[(string.len() as u16).to_be_bytes().to_vec(), string.to_vec()].concat()
@@ -629,34 +615,31 @@ fn encode_private_key(skpk: &[u8], passphrase: &str, comment: Option<String>) ->
 		let kdfname = "scrypt";
 		let (salt_size, rounds) = get_kdf(kdfname)?;
 
-		let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
 		let mut salt = vec![0; salt_size];
+		random_bytes(&mut salt).map_err(|_| Crypt4GHError::NoRandomSalt)?;
 
-		rnd.try_fill_bytes(&mut salt)
-			.map_err(|_| Crypt4GHError::NoRandomNonce)?;
+		let mut nonce = chacha20poly1305::Nonce::default();
+		random_bytes(&mut nonce)?;
 
-		let nonce_bytes: [u8; 12] = rnd.gen();
-		let nonce_array = GenericArray::from_slice(&nonce_bytes);
+		let derived_key = derive_key(kdfname, passphrase, Some(salt.clone()), Some(rounds), 32)?;
+		let key = chacha20poly1305::Key::try_from(derived_key.as_slice()).map_err(|_| Crypt4GHError::BadKey)?;
 
-		let derived_key = derive_key(kdfname, passphrase, Some(salt.clone().to_vec()), Some(rounds), 32)?;
-		// let nonce = ChaCha20Poly1305::generate_nonce(OsRng);
-		let key = chacha20poly1305::Key::from_slice(&derived_key);
-
-		let encrypted_key = ChaCha20Poly1305::new(key)
-			.encrypt(nonce_array, skpk)
+		// 32-byte secret key + 16-byte Poly1305 tag.
+		let encrypted_key = ChaCha20Poly1305::new(&key)
+			.encrypt(&nonce, skpk)
 			.map_err(|_| Crypt4GHError::BadKey)?;
-
-		let encrypted_key_ga = GenericArray::<u8, U48>::from_slice(encrypted_key.as_slice());
+		if encrypted_key.len() != 48 {
+			return Err(Crypt4GHError::BadKey);
+		}
 
 		log::debug!("Salt: {:02x?}", salt);
-		// log::debug!("Nonce: {:02x?}", nonce);
 
 		[
 			C4GH_MAGIC_WORD.to_vec(),
 			encode_string_c4gh(Some(kdfname.as_bytes())),
 			encode_string_c4gh(Some(&[{ rounds }.to_be_bytes().to_vec(), salt.to_vec()].concat())),
 			encode_string_c4gh(Some(b"chacha20_poly1305")),
-			encode_string_c4gh(Some(&[nonce_array.to_vec(), encrypted_key_ga.to_vec()].concat())),
+			encode_string_c4gh(Some(&[nonce.as_slice(), encrypted_key.as_slice()].concat())),
 			match comment {
 				Some(c) => encode_string_c4gh(Some(c.as_bytes())),
 				None => [].to_vec(),

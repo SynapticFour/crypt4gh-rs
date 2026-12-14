@@ -13,7 +13,22 @@ updates:
     commit-message:
       prefix: "deps"
     groups:
-      # Minor and patch updates in one PR; major updates stay separate for review.
+      # RustCrypto crates share the cipher/digest/aead traits and only build together,
+      # so every update of them (major ones too) comes as one PR.
+      rustcrypto:
+        patterns:
+          - aes
+          - aead
+          - bcrypt-pbkdf
+          - blake2
+          - cbc
+          - chacha20poly1305
+          - cipher
+          - ctr
+          - digest
+          - scrypt
+          - sha2
+      # Other minor and patch updates in one PR; other major updates stay separate for review.
       cargo-minor-patch:
         update-types: [minor, patch]
 
