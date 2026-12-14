@@ -54,12 +54,12 @@ jobs:
   bump:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.token || github.token }}
 
       - name: Fetch the bump script
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: SynapticFour/crypt4gh-rs
           ref: main
