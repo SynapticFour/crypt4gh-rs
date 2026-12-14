@@ -60,7 +60,8 @@ pub fn generate(
 	// Prepare encryption engine
 
 	let encryption_method = 0; // Only choice for this version
-							// We use one session key for all blocks
+
+	// One session key for all blocks.
 	let mut session_key = [0_u8; 32];
 	getrandom::fill(&mut session_key).expect("random session key");
 
