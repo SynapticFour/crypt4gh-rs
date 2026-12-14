@@ -1,0 +1,20 @@
+name: audit
+
+# ci.yml runs cargo-deny only on pushes and PRs. This runs the advisory check every day as well,
+# so a new RustSec advisory against a pinned dependency is noticed even when nothing is pushed.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
