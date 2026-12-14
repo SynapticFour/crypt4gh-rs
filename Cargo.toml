@@ -51,7 +51,7 @@ getrandom = "0.4"
 curve25519-dalek = "5.1"
 
 [dev-dependencies]
-testresult = "0.3"
+testresult = "0.4"
 # Assemble Crypt4GH files packet by packet in tests/spec_conformance.rs.
 chacha20poly1305 = "0.11"
 pretty_env_logger = "0.5"
