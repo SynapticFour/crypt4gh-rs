@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use chacha20poly1305::{self, Key, Nonce};
 use crypt4gh::error::Crypt4GHError;
-use rand::{Rng, SeedableRng};
 
 pub fn generate(
 	sk: &str,
@@ -15,8 +14,6 @@ pub fn generate(
 	outfile: &mut File,
 	passphrase: &str,
 ) -> Result<(), Crypt4GHError> {
-	let mut rng = rand::thread_rng();
-
 	let parts = input.lines().collect::<Vec<_>>();
 	let skips = parts.iter().copied().map(|_| 50000);
 
@@ -24,7 +21,9 @@ pub fn generate(
 	let mut edits = Vec::new();
 
 	for (skip, part) in skips.into_iter().zip(parts.iter()) {
-		message.extend((0..skip).map(|_| rand::random::<u8>()));
+		let mut filler = vec![0_u8; skip];
+		getrandom::fill(&mut filler).expect("random filler");
+		message.extend(filler);
 		message.extend(part.as_bytes().iter());
 		edits.push(skip);
 		edits.push(part.len());
@@ -61,7 +60,10 @@ pub fn generate(
 	// Prepare encryption engine
 
 	let encryption_method = 0; // Only choice for this version
-	let session_key: [u8; 32] = rng.gen(); // We use one session key for all blocks
+
+	// One session key for all blocks.
+	let mut session_key = [0_u8; 32];
+	getrandom::fill(&mut session_key).expect("random session key");
 
 	// Output the header
 
@@ -80,16 +82,13 @@ pub fn generate(
 
 	log::debug!("header length: {}", mangled_header_packets.len());
 
-	// TODO: Perhaps migrate rest of this file to rnd instead of rng (crypto-safe PRNG?)
-	let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
-
 	// Output the message
 	for segment in message.chunks(crypt4gh::SEGMENT_SIZE) {
-		let random_buf: [u8; 12] = rnd.gen();
-		let nonce = Nonce::from_slice(&random_buf);
-		let key = Key::from_slice(&session_key);
+		let mut nonce = Nonce::default();
+		getrandom::fill(&mut nonce).expect("random nonce");
+		let key = Key::from(session_key);
 
-		let encrypted_segment = crypt4gh::encrypt_segment(segment, *nonce, key)?;
+		let encrypted_segment = crypt4gh::encrypt_segment(segment, nonce, &key)?;
 		outfile.write_all(&encrypted_segment)?;
 	}
 

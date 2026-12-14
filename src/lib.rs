@@ -21,8 +21,6 @@
 	clippy::redundant_else
 )]
 
-use rand::{Rng, RngCore, SeedableRng};
-
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 
@@ -158,8 +156,8 @@ pub fn encrypt<R: Read, W: Write>(
 
 	log::info!("Creating Crypt4GH header");
 
-	let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
-	let session_key: [u8; 32] = rnd.gen();
+	let mut session_key = [0_u8; 32];
+	keys::random_bytes(&mut session_key)?;
 
 	let header_bytes = encrypt_header(recipient_keys, &Some(session_key))?;
 
@@ -173,7 +171,12 @@ pub fn encrypt<R: Read, W: Write>(
 
 	// SynapticFour: one fresh random nonce per segment (Crypt4GH spec 3.3).
 	// Upstream drew a single nonce here and reused it for every segment.
-	let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
+	let key = Key::from(session_key);
+	let fresh_nonce = || -> Result<Nonce, Crypt4GHError> {
+		let mut nonce = Nonce::default();
+		keys::random_bytes(&mut nonce)?;
+		Ok(nonce)
+	};
 
 	// The whole file
 	match range_span {
@@ -183,20 +186,11 @@ pub fn encrypt<R: Read, W: Write>(
 				break;
 			} else if segment_len < SEGMENT_SIZE {
 				let (data, _) = segment.split_at(segment_len);
-				let nonce_bytes: [u8; 12] = rnd.gen();
-				let nonce = Nonce::from_slice(&nonce_bytes);
-				//.map_err(|_| Crypt4GHError::NoRandomNonce)?;
-				let key = Key::from_slice(&session_key);
-				//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(data, *nonce, key)?;
+				let encrypted_data = encrypt_segment(data, fresh_nonce()?, &key)?;
 				write_buffer.write_all(&encrypted_data)?;
 				break;
 			} else {
-				let nonce_bytes: [u8; 12] = rnd.gen();
-				let nonce = Nonce::from_slice(&nonce_bytes);
-				//.ok_or(Crypt4GHError::NoRandomNonce)?;
-				let key = Key::from_slice(&session_key); //.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(&segment, *nonce, key)?;
+				let encrypted_data = encrypt_segment(&segment, fresh_nonce()?, &key)?;
 				write_buffer.write_all(&encrypted_data)?;
 			}
 		},
@@ -207,12 +201,7 @@ pub fn encrypt<R: Read, W: Write>(
 				// Stop
 				if segment_len >= remaining_length {
 					let (data, _) = segment.split_at(remaining_length);
-					let nonce_bytes: [u8; 12] = rnd.gen();
-					let nonce = Nonce::from_slice(&nonce_bytes);
-					//.ok_or(Crypt4GHError::NoRandomNonce)?;
-					let key = Key::from_slice(&session_key);
-					//.ok_or(Crypt4GHError::NoKey)?;
-					let encrypted_data = encrypt_segment(data, *nonce, key)?;
+					let encrypted_data = encrypt_segment(data, fresh_nonce()?, &key)?;
 					write_buffer.write_all(&encrypted_data)?;
 					break;
 				}
@@ -220,22 +209,12 @@ pub fn encrypt<R: Read, W: Write>(
 				// Not a full segment
 				if segment_len < SEGMENT_SIZE {
 					let (data, _) = segment.split_at(segment_len);
-					let nonce_bytes: [u8; 12] = rnd.gen();
-					let nonce = Nonce::from_slice(&nonce_bytes);
-					//.ok_or(Crypt4GHError::NoRandomNonce)?;
-					let key = Key::from_slice(&session_key);
-					//.ok_or(Crypt4GHError::NoKey)?;
-					let encrypted_data = encrypt_segment(data, *nonce, key)?;
+					let encrypted_data = encrypt_segment(data, fresh_nonce()?, &key)?;
 					write_buffer.write_all(&encrypted_data)?;
 					break;
 				}
 
-				let nonce_bytes: [u8; 12] = rnd.gen();
-				let nonce = Nonce::from_slice(&nonce_bytes);
-				//.ok_or(Crypt4GHError::NoRandomNonce)?;
-				let key = Key::from_slice(&session_key);
-				//.ok_or(Crypt4GHError::NoKey)?;
-				let encrypted_data = encrypt_segment(&segment, *nonce, key)?;
+				let encrypted_data = encrypt_segment(&segment, fresh_nonce()?, &key)?;
 				write_buffer.write_all(&encrypted_data)?;
 
 				remaining_length -= segment_len;
@@ -259,10 +238,7 @@ pub fn encrypt_header(
 	let session_key_or_new = session_key.map_or_else(
 		|| {
 			let mut session_key = [0_u8; 32];
-			let mut rnd = rand_chacha::ChaCha20Rng::from_entropy();
-
-			rnd.try_fill_bytes(&mut session_key)
-				.map_err(|_| Crypt4GHError::NoRandomNonce)?; // TODO: Custom error for this
+			keys::random_bytes(&mut session_key).map_err(|_| Crypt4GHError::NoKey)?;
 
 			Ok::<_, Crypt4GHError>(session_key)
 		},
@@ -605,19 +581,19 @@ pub fn body_decrypt<W: Write>(
 /// Reads and returns the first successfully decrypted block, iterating through all the session keys against one ciphersegment.
 fn decrypt_block(ciphersegment: &[u8], session_keys: &[Vec<u8>]) -> Result<Vec<u8>, Crypt4GHError> {
 	//log::debug!("Decrypt_block()'s the cyphersegment is: {:#?}", ciphersegment);
+	if ciphersegment.len() < 12 {
+		return Err(Crypt4GHError::UnableToWrapNonce);
+	}
 	let (nonce_slice, data) = ciphersegment.split_at(12);
 	let nonce_bytes: [u8; 12] = nonce_slice.try_into().map_err(|_| Crypt4GHError::UnableToWrapNonce)?;
 
 	session_keys
 		.iter()
 		.find_map(|key| {
-			let key = Key::from_slice(key);
-			let key = chacha20poly1305::ChaCha20Poly1305::new(key);
-			let nonce = Nonce::from_slice(&nonce_bytes);
-
-			let out = key.decrypt(nonce, data);
-			//log::debug!("decrypt_block()'s out: {:#?}", out);
-			out.ok()
+			// A session key of the wrong length cannot decrypt anything; skip it.
+			let key = Key::try_from(key.as_slice()).ok()?;
+			let nonce = Nonce::from(nonce_bytes);
+			ChaCha20Poly1305::new(&key).decrypt(&nonce, data).ok()
 		})
 		.ok_or(Crypt4GHError::UnableToDecryptBlock(
 			ciphersegment.to_vec(),

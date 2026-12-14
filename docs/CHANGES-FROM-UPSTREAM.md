@@ -64,5 +64,20 @@ round trips, re-wrapping, ranges and region tickets.
   nonces, in `tests/interop.rs` and `tests/segments.rs`.
 
 - **Housekeeping (v0.4.1-s4.2):** stable rustfmt configuration and formatting, all clippy warnings fixed (including `generate_keys` no longer making the public key file world-writable on Unix and `read_lines` no longer dropping read errors), `bincode` replaced by explicit little-endian reads, and a header packet length below 4 is an error instead of an overflow panic. CI checks formatting and clippy.
+- **Security fixes from code scanning:** the `C4GH_PASSPHRASE` value can no longer end up in an
+  error message (a non-UTF-8 value was printed to stderr); `derive_key` refuses a missing or empty
+  salt and zero bcrypt rounds instead of falling back to them; malformed keys return errors instead
+  of panicking. Workflows pass step outputs through `env:` and pin third-party actions to commits.
+- **Current RustCrypto generation:** `aes` 0.9, `ctr` 0.10, `cbc` 0.2, `chacha20poly1305` 0.11,
+  `sha2` 0.11, `blake2` 0.11, `scrypt` 0.12, `bcrypt-pbkdf` 0.11, all moved together so the tree
+  has one `cipher`/`digest`/`aead` generation. `encrypt_segment` takes `chacha20poly1305` 0.11's
+  `Nonce` and `Key` (no product calls it).
+- **Random bytes come from the operating system** (`getrandom`). `rand` and `rand_chacha` are gone;
+  they only seeded a ChaCha20 generator from the OS. `itertools` (unused) and `lazy_static`
+  (`std::sync::LazyLock`) are removed too.
+- **OpenSSH keys encrypted with aes-cbc load.** The three `aes*-cbc` ciphers hit `todo!()`; they
+  are implemented with `cbc` and tested with keys from `ssh-keygen` 9.6 for every AES cipher
+  (`tests/openssh_keys.rs`). `3des-cbc`, the unimplemented `pbkdf2_hmac_sha256` KDF and header
+  encryption method 1 are errors instead of panics.
 
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).
