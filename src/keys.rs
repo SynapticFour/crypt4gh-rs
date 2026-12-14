@@ -124,34 +124,22 @@ fn derive_key(
 ) -> Result<Vec<u8>, Crypt4GHError> {
 	let mut output = vec![0_u8; dklen];
 
+	// A password-derived key without a salt (or, for bcrypt, without rounds) is weak.
+	// Refuse it instead of falling back to an empty salt or zero rounds.
 	match alg {
 		"scrypt" => {
+			let salt = salt.filter(|s| !s.is_empty()).ok_or(Crypt4GHError::ScryptParamsError)?;
 			// TODO: Is dklen the right key length always?
 			let params = scrypt::Params::new(14, 8, 1, dklen).map_err(|_| Crypt4GHError::ScryptParamsError)?;
-			scrypt::scrypt(
-				passphrase.as_bytes(),
-				&salt.unwrap_or_else(|| {
-					log::warn!("Using default salt = [0_u8; 8]");
-					vec![0_u8; 0]
-				}),
-				&params,
-				&mut output,
-			)
-			.map_err(|_| Crypt4GHError::ScryptParamsError)?
+			scrypt::scrypt(passphrase.as_bytes(), &salt, &params, &mut output)
+				.map_err(|_| Crypt4GHError::ScryptParamsError)?
 		},
-		"bcrypt" => bcrypt_pbkdf::bcrypt_pbkdf(
-			passphrase.as_bytes(),
-			&salt.unwrap_or_else(|| {
-				log::warn!("Using default salt = [0_u8; 8]");
-				vec![0_u8; 0]
-			}),
-			rounds.unwrap_or_else(|| {
-				log::warn!("Using default rounds = 0");
-				0
-			}),
-			&mut output,
-		)
-		.map_err(|_| Crypt4GHError::BcryptPBKDFError)?,
+		"bcrypt" => {
+			let salt = salt.filter(|s| !s.is_empty()).ok_or(Crypt4GHError::BcryptPBKDFError)?;
+			let rounds = rounds.filter(|r| *r > 0).ok_or(Crypt4GHError::BcryptPBKDFError)?;
+			bcrypt_pbkdf::bcrypt_pbkdf(passphrase.as_bytes(), &salt, rounds, &mut output)
+				.map_err(|_| Crypt4GHError::BcryptPBKDFError)?
+		},
 		"pbkdf2_hmac_sha256" => unimplemented!(),
 		unsupported_alg => return Err(Crypt4GHError::UnsupportedKdf(unsupported_alg.into())),
 	};
@@ -179,6 +167,9 @@ fn parse_c4gh_private_key(
 		log::debug!("Not Encrypted");
 	} else {
 		kdfoptions = decode_string_c4gh(&mut stream)?;
+		if kdfoptions.len() < 4 {
+			return Err(Crypt4GHError::InvalidCrypt4GHKey);
+		}
 		rounds = Some(u32::from_be_bytes([
 			kdfoptions[0],
 			kdfoptions[1],
@@ -279,7 +270,9 @@ fn parse_ssh_private_key(
 	log::debug!("Number of keys: {}", n);
 
 	//  Apparently always 1: https://github.com/openssh/openssh-portable/blob/master/sshkey.c#L3857
-	assert!(n == 1);
+	if n != 1 {
+		return Err(Crypt4GHError::InvalidSSHKey);
+	}
 
 	// Ignore public keys
 	decode_string_ssh(&mut stream)?;
@@ -288,17 +281,18 @@ fn parse_ssh_private_key(
 	let private_ciphertext = decode_string_ssh(&mut stream)?;
 
 	// There should be no more data to read
-	assert!(
-		stream.read_exact(&mut [0_u8; 1]).is_err(),
-		"There should be no trailing data"
-	);
+	if stream.read_exact(&mut [0_u8; 1]).is_ok() {
+		return Err(Crypt4GHError::InvalidSSHKey);
+	}
 
 	if ciphername == "none" {
 		// No need to unpad
 		get_skpk_from_decrypted_private_blob(&private_ciphertext)
 	} else {
 		// Encrypted
-		assert!(salt.is_some() && rounds.is_some());
+		if salt.is_none() || rounds.is_none() {
+			return Err(Crypt4GHError::InvalidSSHKey);
+		}
 
 		let passphrase = callback.map_err(|e| Crypt4GHError::NoPassphrase(e.into()))?; // TODO: Just check for passphrase being null since callback is gone?
 
@@ -516,7 +510,9 @@ fn ssh_get_public_key(line: &str) -> Result<[u8; 32], Crypt4GHError> {
 	let mut pkey_stream = Cursor::new(pkey);
 
 	let key_type = decode_string_ssh(&mut pkey_stream)?;
-	assert!(key_type == b"ssh-ed25519", "Unsupported public key type");
+	if key_type != b"ssh-ed25519" {
+		return Err(Crypt4GHError::InvalidSSHKey);
+	}
 
 	let pubkey_bytes = decode_string_ssh(&mut pkey_stream)?;
 	convert_ed25519_pk_to_curve25519(&pubkey_bytes)
@@ -728,5 +724,36 @@ mod openssh_ed25519_tests {
 		assert!(convert_ed25519_pk_to_curve25519(&identity).is_err());
 		assert!(convert_ed25519_pk_to_curve25519(&[0u8; 31]).is_err());
 		assert!(convert_ed25519_sk_to_curve25519(&[0u8; 33]).is_err());
+	}
+
+	#[test]
+	fn derive_key_refuses_missing_salt_or_rounds() {
+		let salt = Some(vec![7_u8; 16]);
+		for alg in ["scrypt", "bcrypt"] {
+			assert!(derive_key(alg, "pw", None, Some(16), 32).is_err(), "{alg}: no salt");
+			assert!(
+				derive_key(alg, "pw", Some(vec![]), Some(16), 32).is_err(),
+				"{alg}: empty salt"
+			);
+		}
+		assert!(derive_key("bcrypt", "pw", salt.clone(), None, 32).is_err());
+		assert!(derive_key("bcrypt", "pw", salt.clone(), Some(0), 32).is_err());
+		assert_eq!(
+			derive_key("bcrypt", "pw", salt.clone(), Some(16), 32).unwrap().len(),
+			32
+		);
+		assert_eq!(derive_key("scrypt", "pw", salt, None, 32).unwrap().len(), 32);
+	}
+
+	#[test]
+	fn malformed_c4gh_kdfoptions_are_an_error_not_a_panic() {
+		// kdfname "scrypt", then a 2-byte kdfoptions string (needs at least 4 bytes for rounds).
+		let mut blob = Vec::new();
+		blob.extend_from_slice(&6_u16.to_be_bytes());
+		blob.extend_from_slice(b"scrypt");
+		blob.extend_from_slice(&2_u16.to_be_bytes());
+		blob.extend_from_slice(&[0, 0]);
+		let res = parse_c4gh_private_key(Cursor::new(blob), Ok(String::from("pw")));
+		assert!(matches!(res, Err(Crypt4GHError::InvalidCrypt4GHKey)));
 	}
 }
