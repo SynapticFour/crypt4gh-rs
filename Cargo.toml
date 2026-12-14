@@ -31,7 +31,8 @@ bin = ["dep:clap", "dep:regex", "dep:rpassword", "dep:pretty_env_logger"]
 clap = { version = "4", features = ["derive", "env"], optional = true }
 regex = { version = "1.5", optional = true }
 rpassword = { version = "7", optional = true }
-base64 = "0.21"
+# Only the scalar engine is used; "simd-unsafe" (default since 0.23) would add unused unsafe code.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 chacha20poly1305 = "0.11"
 blake2 = { version = "0.11", default-features = false }
 sha2 = "0.11"
