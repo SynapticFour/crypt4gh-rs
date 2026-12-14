@@ -49,11 +49,6 @@ pub(crate) fn le_u32(bytes: &[u8]) -> Option<u32> {
 	Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
 }
 
-/// Reads a little-endian `u64` from the first eight bytes. `None` if `bytes` is shorter.
-pub(crate) fn le_u64(bytes: &[u8]) -> Option<u64> {
-	Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
-}
-
 /// Header packet length field minus its own four bytes.
 fn packet_body_length(length_buffer: [u8; 4]) -> Result<u32, Crypt4GHError> {
 	let length = u32::from_le_bytes(length_buffer);
@@ -62,6 +57,39 @@ fn packet_body_length(length_buffer: [u8; 4]) -> Result<u32, Crypt4GHError> {
 			format!("packet length {length} is shorter than its 4-byte length field").into(),
 		)
 	})
+}
+
+/// Reads the header (spec 3.1): checks magic number and version, then returns the header
+/// packets without their length fields. A packet is read as it arrives rather than allocated at
+/// its announced length, so a forged length cannot make the reader allocate gigabytes.
+fn read_header_packets(read_buffer: &mut impl Read) -> Result<Vec<Vec<u8>>, Crypt4GHError> {
+	let mut temp_buf = [0_u8; 16];
+	read_buffer
+		.read_exact(&mut temp_buf)
+		.map_err(|e| Crypt4GHError::ReadHeaderError(e.into()))?;
+	let header_info = header::deconstruct_header_info(&temp_buf)?;
+
+	(0..header_info.packets_count)
+		.map(|_| {
+			let mut length_buffer = [0_u8; 4];
+			read_buffer
+				.read_exact(&mut length_buffer)
+				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
+			let length = u64::from(packet_body_length(length_buffer)?);
+
+			let mut packet = Vec::new();
+			read_buffer
+				.take(length)
+				.read_to_end(&mut packet)
+				.map_err(|e| Crypt4GHError::ReadHeaderPacketDataError(e.into()))?;
+			if packet.len() as u64 != length {
+				return Err(Crypt4GHError::ReadHeaderPacketDataError(
+					format!("header packet is {} bytes, expected {length}", packet.len()).into(),
+				));
+			}
+			Ok(packet)
+		})
+		.collect()
 }
 
 const CHUNK_SIZE: usize = 4096;
@@ -107,6 +135,11 @@ impl<'a, W: Write> WriteInfo<'a, W> {
 			None => self.write_buffer.write_all(data)?,
 		}
 		Ok(())
+	}
+
+	/// True once `limit` bytes have been written.
+	fn is_full(&self) -> bool {
+		self.limit == Some(0)
 	}
 }
 
@@ -286,31 +319,7 @@ pub fn decrypt<R: Read, W: Write>(
 		},
 	);
 
-	// Get header info
-	let mut temp_buf = [0_u8; 16]; // Size of the header
-	read_buffer
-		.read_exact(&mut temp_buf)
-		.map_err(|e| Crypt4GHError::ReadHeaderError(e.into()))?;
-	let header_info: header::HeaderInfo = header::deconstruct_header_info(&temp_buf)?;
-
-	// Calculate header packets
-	let encrypted_packets = (0..header_info.packets_count)
-		.map(|_| {
-			// Get length
-			let mut length_buffer = [0_u8; 4];
-			read_buffer
-				.read_exact(&mut length_buffer)
-				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = packet_body_length(length_buffer)?;
-
-			// Get data
-			let mut encrypted_data = vec![0_u8; length as usize];
-			read_buffer
-				.read_exact(&mut encrypted_data)
-				.map_err(|e| Crypt4GHError::ReadHeaderPacketDataError(e.into()))?;
-			Ok(encrypted_data)
-		})
-		.collect::<Result<Vec<Vec<u8>>, Crypt4GHError>>()?;
+	let encrypted_packets = read_header_packets(read_buffer)?;
 
 	let DecryptedHeaderPackets {
 		data_enc_packets: session_keys,
@@ -332,227 +341,118 @@ pub fn decrypt<R: Read, W: Write>(
 
 	let mut write_info = WriteInfo::new(range_start, range_span, write_buffer);
 
-	// TODO: Might fail here on Some() due to read_buffer coming from io::stdin is not populated? See run_decrypt() in bin.rs or
-	// the appropriate test
-	match edit_list {
-		None => body_decrypt(read_buffer, &session_keys, &mut write_info, range_start)?,
-		Some(edit_list_content) => body_decrypt_parts(read_buffer, session_keys, write_info, edit_list_content)?,
-	}
+	body_decrypt_edited(read_buffer, &session_keys, &mut write_info, edit_list, range_start)?;
 
 	log::info!("Decryption Over");
 	Ok(())
 }
 
-struct DecryptedBuffer<'a, W: Write> {
-	read_buffer: &'a mut dyn Read,
-	session_keys: Vec<Vec<u8>>,
-	buf: Vec<u8>,
-	is_decrypted: bool,
-	block: u64,
-	output: WriteInfo<'a, W>,
-	index: usize,
+/// One step of `ApplyEditList` (spec section 4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edit {
+	/// Drop this many more plaintext bytes.
+	Discard(u64),
+	/// Pass this many more plaintext bytes through.
+	Keep(u64),
+	/// The list ended after a discard: keep everything that follows.
+	KeepRest,
+	/// The list ended after a keep: nothing more is output.
+	Done,
 }
 
-impl<'a, W: Write> DecryptedBuffer<'a, W> {
-	fn new(
-		read_buffer: &'a mut impl Read,
-		session_keys: Vec<Vec<u8>>,
-		output: WriteInfo<'a, W>,
-	) -> Result<Self, Crypt4GHError> {
-		let mut decryptor = Self {
-			read_buffer,
-			session_keys,
-			buf: Vec::with_capacity(CIPHER_SEGMENT_SIZE),
-			is_decrypted: false,
-			block: 0,
-			output,
-			index: 0,
-		};
-
-		//log::debug!("DecryptedBuffer::new() ... about to fetch()");
-		decryptor.fetch()?;
-		//log::debug!("DecryptedBuffer::new() ... about to decrypt()");
-		decryptor.decrypt()?;
-		//log::debug!("Index = {}", decryptor.index);
-		Ok(decryptor)
-	}
-
-	fn fetch(&mut self) -> Result<(), Crypt4GHError> {
-		self.block += 1; //TODO: Why? Spec says that all must be 0-indexed?
-
-		self.buf.clear(); //TODO: Needed????
-
-		//log::debug!("fetch()'s fetching block idx: {}", self.block);
-
-		// Fetches a block
-		self.read_buffer
-			.take(CIPHER_SEGMENT_SIZE as u64)
-			.read_to_end(&mut self.buf)?;
-
-		log::debug!("fetch()'s fetched block: {:?}", self.buf);
-
-		self.is_decrypted = false;
-
-		Ok(())
-	}
-
-	fn decrypt(&mut self) -> Result<(), Crypt4GHError> {
-		// Decrypts its buffer
-		if !self.is_decrypted {
-			log::debug!("Decrypting block({:?}): {:?}", self.buf.len(), self.buf);
-			self.buf = decrypt_block(&self.buf, &self.session_keys)?;
-			self.is_decrypted = true;
-		}
-		Ok(())
-	}
-
-	fn skip(&mut self, size: usize) -> Result<(), Crypt4GHError> {
-		if size == 0 {
-			//return Err(Crypt4GHError::NotEnoughInput(size, self.buf.len()));
-			return Err(Crypt4GHError::SkipZeroBytes);
-		}
-		// assert!(size > 0, "You shouldn't skip 0 bytes");
-		log::debug!("Skipping {} bytes | Buffer size: {}", size, self.buf.len());
-
-		let mut remaining_size = size;
-
-		// Skip fetches
-		while remaining_size > 0 {
-			log::debug!("Left to skip: {} | Buffer size: {}", remaining_size, self.buf.len());
-
-			if remaining_size >= SEGMENT_SIZE {
-				self.fetch()?;
-				remaining_size -= SEGMENT_SIZE;
-
-				log::debug!("skip()'s skipping a whole segment, remaining size: {}", remaining_size);
-			} else {
-				if (self.index + remaining_size) > SEGMENT_SIZE {
-					self.fetch()?;
-				}
-				self.index = (self.index + remaining_size) % SEGMENT_SIZE;
-				log::debug!("skip()'s Index for remaining_size of the segment = {}", self.index);
-				remaining_size -= remaining_size;
-			}
-		}
-
-		log::debug!("Finished skipping");
-
-		// Apply
-		self.decrypt()?;
-
-		Ok(())
-	}
-
-	fn read(&mut self, size: usize) -> Result<usize, Crypt4GHError> {
-		if size == 0 {
-			//return Err(Crypt4GHError::NotEnoughInput(size, self.buf.len()));
-			return Err(Crypt4GHError::SkipZeroBytes);
-		}
-
-		// assert!(size > 0, "You shouldn't read 0 bytes");
-		// log::debug!("Reading {} bytes | Buffer size: {}", size, self.buf.len());
-
-		let mut remaining_size = size;
-
-		while remaining_size > 0 {
-			// Get read length
-			log::debug!("Left to read: {} | Buffer size: {}", remaining_size, self.buf.len());
-			let n_bytes = usize::min(SEGMENT_SIZE - self.index, remaining_size);
-
-			// Process
-			self.decrypt()?;
-			self.output.write_all(&self.buf[self.index..self.index + n_bytes])?;
-
-			// Advance
-			self.index = (self.index + n_bytes) % self.buf.len();
-			log::debug!("Index = {}", self.index);
-			if self.index == 0 {
-				self.fetch()?;
-			}
-
-			// Reduce
-			remaining_size -= n_bytes;
-		}
-
-		log::debug!("Finished reading");
-
-		Ok(size)
-	}
+/// Applies an edit list to the plaintext stream, one segment at a time. The lengths alternate
+/// between bytes to discard and bytes to keep, starting with a discard. Lengths may be zero and
+/// may run past the end of the data, exactly as in the specification's algorithm.
+struct EditList {
+	lengths: std::vec::IntoIter<u64>,
+	state: Edit,
 }
 
-/// Decrypts the specified content read using the keys provided.
-///
-/// Reads the bytes of the buffer and decrypts it using the `session_keys`.
-/// Writes the decrypted bytes using the write buffer provided. It skips
-/// the first `range_start` bytes. It uses the `edit_list` packets.
-pub fn body_decrypt_parts<W: Write>(
-	mut read_buffer: impl Read,
-	session_keys: Vec<Vec<u8>>,
-	output: WriteInfo<W>,
-	edit_list: Vec<u64>,
-) -> Result<(), Crypt4GHError> {
-	//log::debug!("body_decrypt_parts()'s Edit List: {:?}", edit_list);
-
-	if edit_list.is_empty() {
-		//log::debug!("body_decrypt_parts()'s Edit List is empty");
-		return Err(Crypt4GHError::EmptyEditList);
+impl EditList {
+	fn new(lengths: Vec<u64>) -> Self {
+		let mut lengths = lengths.into_iter();
+		let state = lengths.next().map_or(Edit::KeepRest, Edit::Discard);
+		let mut edits = Self { lengths, state };
+		edits.advance();
+		edits
 	}
 
-	//log::debug!("body_decrypt_parts()'s session_keys: {:#?}", session_keys);
-	let mut decrypted = DecryptedBuffer::new(&mut read_buffer, session_keys, output)?;
-	//log::debug!("body_decrypt_parts()'s decrypted content length: {:#?}", decrypted.buf.len());
-
-	let mut skip = true;
-
-	for edit_length in edit_list {
-		if skip {
-			if edit_length != 0 {
-				log::debug!("body_decrypt_parts()'s edit_length from edit list: {}", edit_length);
-				decrypted.skip(edit_length as usize)?;
-			}
-		} else {
-			decrypted.read(edit_length as usize)?;
-		}
-		skip = !skip;
-	}
-
-	if !skip {
-		// If we finished with a skip, read until the end
+	/// Moves past finished (zero-length) steps.
+	fn advance(&mut self) {
 		loop {
-			let n = decrypted.read(SEGMENT_SIZE)?;
-			//log::debug!("body_decrypt_parts()'s reading until the end index: {}", n);
-			if n == 0 {
-				break;
-			}
+			self.state = match self.state {
+				Edit::Discard(0) => self.lengths.next().map_or(Edit::KeepRest, Edit::Keep),
+				Edit::Keep(0) => self.lengths.next().map_or(Edit::Done, Edit::Discard),
+				_ => return,
+			};
 		}
 	}
 
-	Ok(())
+	fn is_done(&self) -> bool {
+		self.state == Edit::Done
+	}
+
+	/// Passes the kept parts of `segment` to `output`.
+	fn apply<W: Write>(&mut self, mut segment: &[u8], output: &mut WriteInfo<W>) -> Result<(), Crypt4GHError> {
+		while !segment.is_empty() {
+			let available = segment.len() as u64;
+			match &mut self.state {
+				Edit::Discard(n) => {
+					let k = (*n).min(available);
+					segment = &segment[k as usize..];
+					*n -= k;
+				},
+				Edit::Keep(n) => {
+					let k = (*n).min(available);
+					output.write_all(&segment[..k as usize])?;
+					segment = &segment[k as usize..];
+					*n -= k;
+				},
+				Edit::KeepRest => {
+					output.write_all(segment)?;
+					segment = &[];
+				},
+				Edit::Done => return Ok(()),
+			}
+			self.advance();
+		}
+		Ok(())
+	}
 }
 
-/// Decrypts the content read using the keys provided.
-///
-/// Reads the bytes of the buffer and decrypts it using the `session_keys`.
-/// Writes the decrypted bytes using the write buffer provided. It skips
-/// the first `range_start` bytes.
-pub fn body_decrypt<W: Write>(
+/// Decrypts the data segments (spec 4.1), applies the edit list if there is one (spec 4.2),
+/// then the requested range (`output`'s offset and limit). Stops reading once nothing more
+/// can be output.
+fn body_decrypt_edited<W: Write>(
 	mut read_buffer: impl Read,
 	session_keys: &[Vec<u8>],
 	output: &mut WriteInfo<W>,
+	edit_list: Option<Vec<u64>>,
 	range_start: usize,
 ) -> Result<(), Crypt4GHError> {
-	if range_start >= SEGMENT_SIZE {
+	let edit_list = edit_list.unwrap_or_default();
+
+	// Without an edit list, plaintext position = segment index * 64 KiB, so whole segments
+	// before the range can be skipped unread (spec 4.1, seg_start).
+	if edit_list.is_empty() && range_start >= SEGMENT_SIZE {
 		let start_segment = range_start / SEGMENT_SIZE;
 		log::info!("Fast-forwarding {} segments", start_segment);
-		let start_ciphersegment = start_segment * CIPHER_SEGMENT_SIZE;
-		read_buffer
-			.read_exact(&mut vec![0_u8; start_ciphersegment])
-			.map_err(|e| Crypt4GHError::BadStartRange(e.into()))?;
+		let skipped = std::io::copy(
+			&mut read_buffer.by_ref().take((start_segment * CIPHER_SEGMENT_SIZE) as u64),
+			&mut std::io::sink(),
+		)
+		.map_err(|e| Crypt4GHError::BadStartRange(e.into()))?;
+		if skipped < (start_segment * CIPHER_SEGMENT_SIZE) as u64 {
+			// The range starts after the end of the data: nothing to output.
+			return Ok(());
+		}
 		// The skipped segments are not written, so only the rest of the offset remains.
 		output.offset -= start_segment * SEGMENT_SIZE;
 	}
 
-	loop {
+	let mut edits = EditList::new(edit_list);
+
+	while !edits.is_done() && !output.is_full() {
 		let mut chunk = Vec::with_capacity(CIPHER_SEGMENT_SIZE);
 		let n = read_buffer
 			.by_ref()
@@ -564,11 +464,8 @@ pub fn body_decrypt<W: Write>(
 			break;
 		}
 
-		log::debug!("body_decrypt()'s fetched block: {:#?}", chunk);
 		let segment = decrypt_block(&chunk, session_keys)?;
-		output
-			.write_all(&segment)
-			.map_err(|e| Crypt4GHError::UnableToWrite(e.into()))?;
+		edits.apply(&segment, output)?;
 
 		if n < CIPHER_SEGMENT_SIZE {
 			break;
@@ -576,6 +473,34 @@ pub fn body_decrypt<W: Write>(
 	}
 
 	Ok(())
+}
+
+/// Decrypts the specified content read using the keys provided.
+///
+/// Reads the bytes of the buffer and decrypts it using the `session_keys`, then applies
+/// `edit_list` as described in the Crypt4GH specification (section 4.2) and writes the
+/// result through `output`.
+pub fn body_decrypt_parts<W: Write>(
+	read_buffer: impl Read,
+	session_keys: Vec<Vec<u8>>,
+	mut output: WriteInfo<W>,
+	edit_list: Vec<u64>,
+) -> Result<(), Crypt4GHError> {
+	body_decrypt_edited(read_buffer, &session_keys, &mut output, Some(edit_list), 0)
+}
+
+/// Decrypts the content read using the keys provided.
+///
+/// Reads the bytes of the buffer and decrypts it using the `session_keys`.
+/// Writes the decrypted bytes using the write buffer provided. It skips
+/// the first `range_start` bytes.
+pub fn body_decrypt<W: Write>(
+	read_buffer: impl Read,
+	session_keys: &[Vec<u8>],
+	output: &mut WriteInfo<W>,
+	range_start: usize,
+) -> Result<(), Crypt4GHError> {
+	body_decrypt_edited(read_buffer, session_keys, output, None, range_start)
 }
 
 /// Reads and returns the first successfully decrypted block, iterating through all the session keys against one ciphersegment.
@@ -614,31 +539,7 @@ pub fn reencrypt<R: Read, W: Write>(
 	write_buffer: &mut W,
 	trim: bool,
 ) -> Result<(), Crypt4GHError> {
-	// Get header info
-	let mut temp_buf = [0_u8; 16]; // Size of the header
-	read_buffer
-		.read_exact(&mut temp_buf)
-		.map_err(|e| Crypt4GHError::ReadHeaderError(e.into()))?;
-	let header_info: header::HeaderInfo = header::deconstruct_header_info(&temp_buf)?;
-
-	// Calculate header packets
-	let header_packets = (0..header_info.packets_count)
-		.map(|_| {
-			// Get length
-			let mut length_buffer = [0_u8; 4];
-			read_buffer
-				.read_exact(&mut length_buffer)
-				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = packet_body_length(length_buffer)?;
-
-			// Get data
-			let mut encrypted_data = vec![0_u8; length as usize];
-			read_buffer
-				.read_exact(&mut encrypted_data)
-				.map_err(|e| Crypt4GHError::ReadHeaderPacketDataError(e.into()))?;
-			Ok(encrypted_data)
-		})
-		.collect::<Result<Vec<Vec<u8>>, Crypt4GHError>>()?;
+	let header_packets = read_header_packets(read_buffer)?;
 
 	let packets = header::reencrypt(header_packets, keys, recipient_keys, trim)?;
 	write_buffer.write_all(&header::serialize(packets))?;
@@ -674,31 +575,7 @@ pub fn rearrange<R: Read, W: Write>(
 	range_start: usize,
 	range_span: Option<usize>,
 ) -> Result<(), Crypt4GHError> {
-	// Get header info
-	let mut temp_buf = [0_u8; 16]; // Size of the header
-	read_buffer
-		.read_exact(&mut temp_buf)
-		.map_err(|e| Crypt4GHError::ReadHeaderError(e.into()))?;
-	let header_info: header::HeaderInfo = header::deconstruct_header_info(&temp_buf)?;
-
-	// Calculate header packets
-	let header_packets = (0..header_info.packets_count)
-		.map(|_| {
-			// Get length
-			let mut length_buffer = [0_u8; 4];
-			read_buffer
-				.read_exact(&mut length_buffer)
-				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
-			let length = packet_body_length(length_buffer)?;
-
-			// Get data
-			let mut encrypted_data = vec![0_u8; length as usize];
-			read_buffer
-				.read_exact(&mut encrypted_data)
-				.map_err(|e| Crypt4GHError::ReadHeaderPacketDataError(e.into()))?;
-			Ok(encrypted_data)
-		})
-		.collect::<Result<Vec<Vec<u8>>, Crypt4GHError>>()?;
+	let header_packets = read_header_packets(read_buffer)?;
 
 	let (packets, mut segment_oracle) = header::rearrange(header_packets, keys, range_start, range_span, &None)?;
 	write_buffer.write_all(&header::serialize(packets))?;

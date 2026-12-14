@@ -5,7 +5,7 @@ use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{le_u32, le_u64};
+use crate::le_u32;
 
 use crate::kx::{Keypair, PublicKey, SecretKey};
 use crate::Keys;
@@ -270,29 +270,30 @@ fn partition_packets(packets: Vec<Vec<u8>>) -> Result<HeaderPackets, Crypt4GHErr
 	})
 }
 
+/// `data_encryption_parameters` body (spec 3.2.3): method, then the 32-byte key. Anything after
+/// the key is padding (spec 3.2.1) and is ignored.
 fn parse_enc_packet(packet: &[u8]) -> Result<Vec<u8>, Crypt4GHError> {
-	match packet[0..4] {
-		[0, 0, 0, 0] => Ok(packet[4..].to_vec()),
-		_ => Err(Crypt4GHError::UnsupportedEncryptionMethod(
-			le_u32(packet).expect("packet starts with four bytes (matched above)"),
-		)),
+	match le_u32(packet) {
+		Some(0) => packet.get(4..36).map(<[u8]>::to_vec).ok_or(Crypt4GHError::NoKey),
+		Some(method) => Err(Crypt4GHError::UnsupportedEncryptionMethod(method)),
+		None => Err(Crypt4GHError::NoKey),
 	}
 }
 
+/// `data_edit_list` body (spec 3.2.4): `number_lengths`, then that many `le_uint64` lengths.
+/// Anything after them is padding (spec 3.2.1) and is ignored.
 fn parse_edit_list_packet(packet: &[u8]) -> Result<Vec<u64>, Crypt4GHError> {
-	let nb_lengths: u32 = le_u32(packet).ok_or(Crypt4GHError::NoEditListLength)?;
+	let nb_lengths = le_u32(packet).ok_or(Crypt4GHError::NoEditListLength)? as usize;
+	log::debug!("Edit list length: {}", nb_lengths);
 
-	log::info!("Edit list length: {}", nb_lengths);
-	log::info!("packet content length: {}", packet.len() - 4);
+	let lengths = packet
+		.get(4..)
+		.and_then(|rest| rest.get(..nb_lengths.checked_mul(8)?))
+		.ok_or(Crypt4GHError::InvalidEditList)?;
 
-	if ((packet.len() as u32) - 4) < (8 * nb_lengths) {
-		return Err(Crypt4GHError::InvalidEditList);
-	}
-
-	(4..nb_lengths * 8)
-		.step_by(8)
-		.map(|i| le_u64(&packet[i as usize..]).ok_or(Crypt4GHError::InvalidEditList))
-		.collect()
+	let (lengths, rest) = lengths.as_chunks::<8>();
+	debug_assert!(rest.is_empty());
+	Ok(lengths.iter().map(|n| u64::from_le_bytes(*n)).collect())
 }
 
 /// Gets data packets and edit list packets from the encrypted packets.
@@ -314,6 +315,11 @@ pub fn deconstruct_header_body(
 		data_enc_packets,
 		edit_list_packet,
 	} = partition_packets(packets)?;
+
+	// Spec 2.4 and 3.3.3: at least one data_encryption_parameters packet must be readable.
+	if data_enc_packets.is_empty() {
+		return Err(Crypt4GHError::NoSupportedEncryptionMethod);
+	}
 
 	let session_keys = data_enc_packets
 		.into_iter()
@@ -373,10 +379,10 @@ pub fn reencrypt(
 	if decrypted_packets.is_empty() {
 		Err(Crypt4GHError::NoValidHeaderPacket)
 	} else {
-		let mut packets: Vec<Vec<u8>> = decrypted_packets
-			.into_iter()
-			.flat_map(|packet| encrypt(&packet, recipient_keys).unwrap())
-			.collect();
+		let mut packets = Vec::new();
+		for packet in decrypted_packets {
+			packets.extend(encrypt(&packet, recipient_keys)?);
+		}
 
 		if !trim {
 			packets.append(&mut ignored_packets);
@@ -384,6 +390,115 @@ pub fn reencrypt(
 
 		Ok(packets)
 	}
+}
+
+/// Plaintext intervals `[start, end)` that an edit list keeps (spec 4.2); `None` is open-ended.
+fn kept_intervals(edits: &[u64]) -> Vec<(u64, Option<u64>)> {
+	if edits.is_empty() {
+		return vec![(0, None)];
+	}
+	let mut kept = Vec::new();
+	let mut pos = 0_u64;
+	let mut lengths = edits.iter().copied();
+	while let Some(discard) = lengths.next() {
+		pos = pos.saturating_add(discard);
+		match lengths.next() {
+			None => kept.push((pos, None)),
+			Some(keep) => {
+				let end = pos.saturating_add(keep);
+				if keep > 0 {
+					kept.push((pos, Some(end)));
+				}
+				pos = end;
+			},
+		}
+	}
+	kept
+}
+
+/// For `rearrange`: which data segments to copy (inclusive index ranges, `None` = to the end)
+/// and the edit list for the new file, so that decrypting the new file yields bytes
+/// `[range_start, range_start + range_span)` of what the old file decrypts to (after its own
+/// edit list, if any).
+fn plan_rearrangement(
+	existing_edits: &[u64],
+	range_start: u64,
+	range_span: Option<u64>,
+) -> (Vec<(u64, Option<u64>)>, Vec<u64>) {
+	let segment = SEGMENT_SIZE as u64;
+	let range_end = range_span.map(|span| range_start.saturating_add(span));
+
+	// Map the requested output range back onto plaintext intervals of the old file.
+	let mut wanted = Vec::new();
+	let mut out_pos = 0_u64; // position in the old file's edited output
+	for (start, end) in kept_intervals(existing_edits) {
+		let len = end.map(|end| end - start);
+		let out_end = len.map(|len| out_pos + len);
+		let lo = range_start.max(out_pos);
+		let hi = match (range_end, out_end) {
+			(Some(a), Some(b)) => Some(a.min(b)),
+			(a, b) => a.or(b),
+		};
+		if hi.is_none_or(|hi| lo < hi) {
+			wanted.push((start + (lo - out_pos), hi.map(|hi| start + (hi - out_pos))));
+		}
+		match out_end {
+			Some(out_end) => out_pos = out_end,
+			None => break,
+		}
+	}
+
+	// Segments covering those intervals, merged.
+	let mut kept_segments: Vec<(u64, Option<u64>)> = Vec::new();
+	for &(start, end) in &wanted {
+		let first = start / segment;
+		let last = end.map(|end| (end - 1) / segment);
+		match kept_segments.last_mut() {
+			Some((_, prev_last)) if prev_last.is_none_or(|prev| first <= prev + 1) => {
+				*prev_last = match (*prev_last, last) {
+					(Some(a), Some(b)) => Some(a.max(b)),
+					_ => None,
+				};
+			},
+			_ => kept_segments.push((first, last)),
+		}
+	}
+
+	// Plaintext position in the new file of a position in a kept segment of the old file.
+	let new_position = |pos: u64| -> u64 {
+		let index = pos / segment;
+		let mut dropped = 0;
+		let mut next = 0;
+		for &(first, last) in &kept_segments {
+			if index < first {
+				break;
+			}
+			dropped += first - next;
+			next = last.map_or(u64::MAX, |last| last + 1);
+		}
+		pos - dropped * segment
+	};
+
+	let mut edit_list = Vec::new();
+	let mut cursor = 0_u64;
+	for &(start, end) in &wanted {
+		let new_start = new_position(start);
+		edit_list.push(new_start - cursor);
+		match end {
+			Some(end) => {
+				let len = end - start;
+				edit_list.push(len);
+				cursor = new_start + len;
+			},
+			None => break,
+		}
+	}
+	if wanted.is_empty() {
+		// Nothing of the range exists: keep no segment and output nothing.
+		edit_list = vec![0, 0];
+	}
+
+	(kept_segments, edit_list)
 }
 
 /// Gets the packages to rearrange.
@@ -397,8 +512,9 @@ pub fn rearrange<'a>(
 	range_span: Option<usize>,
 	sender_pubkey: &Option<Vec<u8>>,
 ) -> Result<(Vec<Vec<u8>>, impl Iterator<Item = bool> + 'a), Crypt4GHError> {
-	if range_span <= Some(0) {
-		//assert!(span > 0, "Span should be greater than 0");
+	// `None` means "to the end"; only an explicit empty span is invalid.
+	// (`range_span <= Some(0)` was also true for `None`.)
+	if range_span == Some(0) {
 		return Err(Crypt4GHError::InvalidRangeSpan(range_span));
 	}
 
@@ -430,38 +546,24 @@ pub fn rearrange<'a>(
 		edit_list_packet,
 	} = partition_packets(decrypted_packets)?;
 
-	if edit_list_packet.is_some() {
-		unimplemented!()
-	}
+	let existing_edits = match edit_list_packet {
+		Some(packet) => parse_edit_list_packet(&packet)?,
+		None => Vec::new(),
+	};
 
-	log::info!("No edit list present: making one");
+	let (kept_segments, edit_list) =
+		plan_rearrangement(&existing_edits, range_start as u64, range_span.map(|span| span as u64));
 
-	let start_segment = range_start / SEGMENT_SIZE;
-	let start_offset = range_start % SEGMENT_SIZE;
-	let end_segment = range_span.map(|span| (range_start + span) / SEGMENT_SIZE);
-	let end_offset = range_span.map(|span| (range_start + span) % SEGMENT_SIZE);
+	log::debug!("Kept segments: {:?}", kept_segments);
+	log::debug!("New edit list: {:?}", edit_list);
 
-	log::debug!("Start segment: {} | Offset: {}", start_segment, start_offset);
-	log::debug!("End segment: {:?} | Offset: {:?}", end_segment, end_offset);
-
-	let segment_oracle = (0..).map(move |count| {
-		if count < start_segment {
-			false
-		} else {
-			match end_segment {
-				Some(end) => count < end || (count == end && end_offset.unwrap() > 0),
-				None => true,
-			}
-		}
+	let segment_oracle = (0_u64..).map(move |index| {
+		kept_segments
+			.iter()
+			.any(|&(first, last)| index >= first && last.is_none_or(|last| index <= last))
 	});
 
-	let mut edit_list = vec![start_offset];
-	if let Some(span) = range_span {
-		edit_list.push(span);
-	}
-
-	log::debug!("New edit list: {:?}", edit_list);
-	let edit_packet = make_packet_data_edit_list(edit_list);
+	let edit_packet = make_packet_data_edit_list(edit_list.into_iter().map(|n| n as usize).collect());
 
 	log::info!("Reencrypting all packets");
 

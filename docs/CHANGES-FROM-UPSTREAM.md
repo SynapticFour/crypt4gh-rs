@@ -79,5 +79,20 @@ round trips, re-wrapping, ranges and region tickets.
   are implemented with `cbc` and tested with keys from `ssh-keygen` 9.6 for every AES cipher
   (`tests/openssh_keys.rs`). `3des-cbc`, the unimplemented `pbkdf2_hmac_sha256` KDF and header
   encryption method 1 are errors instead of panics.
+- **Conformance with the GA4GH specification** (hts-specs `crypt4gh.tex`, format version 1),
+  checked by `tests/spec_conformance.rs`, which assembles files packet by packet as the
+  specification describes them:
+  - Edit lists (section 4.2) follow `ApplyEditList` exactly: empty lists, zero lengths, lists of
+    odd length (keep the rest), and lengths past the end of the data. Before, 86 of the 102
+    tested cases returned an error or panicked.
+  - Padded header packets (section 3.2.1) are accepted: the data key is the 32 bytes after the
+    method, not everything up to the end of the packet.
+  - A header with no readable `data_encryption_parameters` packet is an error even when other
+    packets could be read (sections 2.4 and 3.3.3).
+  - `rearrange` works on files that already have an edit list (it combines the two) and with an
+    open-ended range (`range_span <= Some(0)` was also true for `None`).
+  - Header packets are read as they arrive instead of allocating their announced length.
+  - Edit-list files written and rearranged by the Python reference 1.8.6 decrypt
+    (`tests/interop.rs`), and the Python reference decrypts files this crate rearranges.
 
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).

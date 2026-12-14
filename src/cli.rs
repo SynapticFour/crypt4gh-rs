@@ -14,7 +14,8 @@ pub enum Command {
 		#[clap(long = "recipient_pk", num_args = 1..)]
 		recipient_pk: Vec<PathBuf>,
 
-		/// Byte-range either as  <start-end> or just <start> (Start included, End excluded)
+		/// Byte range as <start-end> or just <start> (to the end). <start-end> yields end - start - 1
+		/// bytes, from start up to end - 2, as the Python reference CLI does; e.g. 10-15 gives bytes 10-13.
 		#[clap(long)]
 		range: Option<String>,
 	},
@@ -28,7 +29,8 @@ pub enum Command {
 		#[clap(long)]
 		sender_pk: Option<PathBuf>,
 
-		/// Byte-range either as  <start-end> or just <start> (Start included, End excluded)
+		/// Byte range as <start-end> or just <start> (to the end). <start-end> yields end - start - 1
+		/// bytes, from start up to end - 2, as the Python reference CLI does; e.g. 10-15 gives bytes 10-13.
 		#[clap(long)]
 		range: Option<String>,
 	},
@@ -38,7 +40,8 @@ pub enum Command {
 		#[clap(long, env = "C4GH_SECRET_KEY")]
 		sk: Option<PathBuf>,
 
-		/// Byte-range either as  <start-end> or just <start> (Start included, End excluded)
+		/// Byte range as <start-end> or just <start> (to the end). <start-end> yields end - start - 1
+		/// bytes, from start up to end - 2, as the Python reference CLI does; e.g. 10-15 gives bytes 10-13.
 		#[clap(long)]
 		range: Option<String>,
 	},
