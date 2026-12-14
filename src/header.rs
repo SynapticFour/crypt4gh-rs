@@ -5,7 +5,7 @@ use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{le_u32, le_u64};
+use crate::le_u32;
 
 use crate::kx::{Keypair, PublicKey, SecretKey};
 use crate::Keys;
@@ -291,10 +291,9 @@ fn parse_edit_list_packet(packet: &[u8]) -> Result<Vec<u64>, Crypt4GHError> {
 		.and_then(|rest| rest.get(..nb_lengths.checked_mul(8)?))
 		.ok_or(Crypt4GHError::InvalidEditList)?;
 
-	lengths
-		.chunks_exact(8)
-		.map(|n| le_u64(n).ok_or(Crypt4GHError::InvalidEditList))
-		.collect()
+	let (lengths, rest) = lengths.as_chunks::<8>();
+	debug_assert!(rest.is_empty());
+	Ok(lengths.iter().map(|n| u64::from_le_bytes(*n)).collect())
 }
 
 /// Gets data packets and edit list packets from the encrypted packets.

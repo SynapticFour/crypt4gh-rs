@@ -49,11 +49,6 @@ pub(crate) fn le_u32(bytes: &[u8]) -> Option<u32> {
 	Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
 }
 
-/// Reads a little-endian `u64` from the first eight bytes. `None` if `bytes` is shorter.
-pub(crate) fn le_u64(bytes: &[u8]) -> Option<u64> {
-	Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
-}
-
 /// Header packet length field minus its own four bytes.
 fn packet_body_length(length_buffer: [u8; 4]) -> Result<u32, Crypt4GHError> {
 	let length = u32::from_le_bytes(length_buffer);
