@@ -81,13 +81,16 @@ fn retrieve_private_key(sk: Option<PathBuf>, generate: bool) -> Result<Vec<u8>, 
 			return Err(Crypt4GHError::ReadSecretKeyFileError(path));
 		}
 
-		let passphrase: Result<String, Crypt4GHError> = match std::env::var(PASSPHRASE) {
-			Ok(_) => {
+		let passphrase: Result<String, Crypt4GHError> = match std::env::var_os(PASSPHRASE) {
+			Some(value) => {
 				log::warn!("Warning: Using a passphrase in an environment variable is insecure");
-				std::env::var(PASSPHRASE).map_err(|e| Crypt4GHError::NoPassphrase(e.into()))
-				// TODO: Does this make sure it's set/unset?
+				// Never put the value into the error: std::env::VarError::NotUnicode carries
+				// the raw passphrase, and errors are printed to stderr.
+				value
+					.into_string()
+					.map_err(|_| Crypt4GHError::NoPassphrase(format!("{PASSPHRASE} is not valid UTF-8").into()))
 			},
-			Err(_) => prompt_password(format!("Passphrase for {:?}: ", path))
+			None => prompt_password(format!("Passphrase for {:?}: ", path))
 				.map_err(|e| Crypt4GHError::NoPassphrase(e.into())),
 		};
 
