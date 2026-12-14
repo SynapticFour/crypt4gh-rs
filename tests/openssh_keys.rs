@@ -45,8 +45,10 @@ fn openssh_keys_load_with_every_aes_cipher() {
 		"aes256cbc",
 	] {
 		let name = format!("openssh_{cipher}_ed25519");
-		let sk = crypt4gh::keys::get_private_key(key(&name), Ok(PASSPHRASE.into()))
-			.unwrap_or_else(|e| panic!("{cipher}: {e}"));
+		// The error is not printed: it can carry passphrase-related data (CodeQL rust/cleartext-logging).
+		let Ok(sk) = crypt4gh::keys::get_private_key(key(&name), Ok(PASSPHRASE.into())) else {
+			panic!("{cipher}: the key did not load");
+		};
 		let pk = crypt4gh::keys::get_public_key(key(&format!("{name}.pub"))).expect("read .pub");
 		assert_eq!(&sk[32..], &pk[..], "{cipher}: public half must match the .pub key");
 		assert_eq!(
