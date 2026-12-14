@@ -55,6 +55,7 @@ fn parse_range(arg: Option<String>) -> Result<(usize, Option<usize>), Crypt4GHEr
 								return Err(Crypt4GHError::ParseRangeError);
 							}
 
+							// Same as the Python reference CLI: end - start - 1 bytes (see the --range help).
 							Some(range_end - range_start - 1)
 						},
 						None => None,
