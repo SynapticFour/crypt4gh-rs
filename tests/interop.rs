@@ -101,3 +101,42 @@ fn python_passphrase_key_rejects_a_wrong_passphrase() {
 		);
 	}
 }
+
+/// Plaintext of the edit-list fixtures: 140 000 bytes (three segments, the last one short).
+fn edit_list_plaintext() -> Vec<u8> {
+	(0..140_000_usize)
+		.map(|i| (i % 251) as u8 ^ (i / 251 % 7) as u8)
+		.collect()
+}
+
+fn python_ref_alice() -> Vec<u8> {
+	crypt4gh::keys::get_private_key(path("keys/python_ref_alice.sec"), Ok(String::new()))
+		.expect("read python_ref_alice.sec")
+}
+
+/// Edit lists written by the Python reference's header code (spec 3.2.4, 4.2): an even list
+/// (ends after a keep) and an odd one (ends after a discard, so the rest is kept).
+#[test]
+fn decrypts_python_files_with_edit_lists() {
+	let plain = edit_list_plaintext();
+	let even = std::fs::read(path("fixtures/python_edit_list_even.c4gh")).unwrap();
+	let want_even = [&plain[3..70_003], &plain[135_003..135_103]].concat();
+	assert_eq!(
+		decrypt_with(python_ref_alice(), &even),
+		want_even,
+		"[3, 70000, 65000, 100]"
+	);
+
+	let odd = std::fs::read(path("fixtures/python_edit_list_odd.c4gh")).unwrap();
+	let want_odd = [&plain[65_537..65_547], &plain[65_552..]].concat();
+	assert_eq!(decrypt_with(python_ref_alice(), &odd), want_odd, "[65537, 10, 5]");
+}
+
+/// `crypt4gh rearrange --range 65533-65543` from the Python reference: two whole segments and
+/// an edit list. (The Python CLI keeps `end - start - 1` bytes.)
+#[test]
+fn decrypts_a_file_rearranged_by_the_python_reference() {
+	let plain = edit_list_plaintext();
+	let ct = std::fs::read(path("fixtures/python_rearranged.c4gh")).unwrap();
+	assert_eq!(decrypt_with(python_ref_alice(), &ct), plain[65_533..65_542]);
+}
