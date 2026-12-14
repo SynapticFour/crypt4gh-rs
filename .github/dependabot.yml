@@ -1,0 +1,32 @@
+version: 2
+
+updates:
+  # Rust dependencies (Cargo.toml / Cargo.lock). Checked daily because this crate handles
+  # private keys and encrypted genomic data.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "deps"
+    groups:
+      # Minor and patch updates in one PR; major updates stay separate for review.
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  # Versions of the actions used in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]
