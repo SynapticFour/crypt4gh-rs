@@ -356,6 +356,64 @@ fn oversized_packet_length_is_an_error() {
 	assert!(decrypt(&reader, &c4gh, 0, None).is_err());
 }
 
+/// The same with a stream that does deliver the announced bytes: refused before they are read.
+#[test]
+fn a_header_over_the_size_limit_is_refused_unread() {
+	use std::io::Read;
+
+	let reader = pair();
+	let keys = [Keys {
+		method: 0,
+		privkey: reader.sk.clone(),
+		recipient_pubkey: reader.pk.clone(),
+	}];
+	let header = |count: u32, length: u32| {
+		let mut c4gh = b"crypt4gh".to_vec();
+		c4gh.extend(1_u32.to_le_bytes());
+		c4gh.extend(count.to_le_bytes());
+		c4gh.extend(length.to_le_bytes());
+		c4gh
+	};
+	let max = u32::try_from(crypt4gh::MAX_HEADER_SIZE).unwrap();
+
+	// One packet over the limit.
+	let start = header(1, max + 1);
+	let mut body = std::io::repeat(0).take(u64::from(u32::MAX));
+	let res = crypt4gh::decrypt(
+		&keys,
+		&mut (&start[..]).chain(&mut body),
+		&mut Vec::new(),
+		0,
+		None,
+		&None,
+	);
+	assert!(matches!(
+		res,
+		Err(crypt4gh::error::Crypt4GHError::ParseHeaderPacketLengthError(_))
+	));
+	assert_eq!(body.limit(), u64::from(u32::MAX), "nothing after the length was read");
+
+	// Billions of minimal packets (length 4, no content).
+	let start = header(u32::MAX, 4);
+	let packets = std::iter::repeat_n([4_u8, 0, 0, 0], max as usize / 2)
+		.flatten()
+		.collect::<Vec<u8>>();
+	let mut rest = &packets[..];
+	let res = crypt4gh::decrypt(
+		&keys,
+		&mut (&start[..]).chain(&mut rest),
+		&mut Vec::new(),
+		0,
+		None,
+		&None,
+	);
+	assert!(matches!(
+		res,
+		Err(crypt4gh::error::Crypt4GHError::ParseHeaderPacketLengthError(_))
+	));
+	assert_eq!(packets.len() - rest.len(), max as usize);
+}
+
 /// Files written by this crate: every header packet nonce and every segment nonce is fresh,
 /// and the layout matches spec 3.1-3.4 byte for byte.
 #[test]

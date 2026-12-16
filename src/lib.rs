@@ -62,7 +62,8 @@ fn packet_body_length(length_buffer: [u8; 4]) -> Result<u32, Crypt4GHError> {
 
 /// Reads the header (spec 3.1): checks magic number and version, then returns the header
 /// packets without their length fields. A packet is read as it arrives rather than allocated at
-/// its announced length, so a forged length cannot make the reader allocate gigabytes.
+/// its announced length, and all packets together may not exceed [`MAX_HEADER_SIZE`], so neither
+/// a forged length nor a stream that delivers it can make the reader allocate gigabytes.
 fn read_header_packets(read_buffer: &mut impl Read) -> Result<Vec<Vec<u8>>, Crypt4GHError> {
 	let mut temp_buf = [0_u8; 16];
 	read_buffer
@@ -70,6 +71,7 @@ fn read_header_packets(read_buffer: &mut impl Read) -> Result<Vec<Vec<u8>>, Cryp
 		.map_err(|e| Crypt4GHError::ReadHeaderError(e.into()))?;
 	let header_info = header::deconstruct_header_info(&temp_buf)?;
 
+	let mut budget = MAX_HEADER_SIZE;
 	(0..header_info.packets_count)
 		.map(|_| {
 			let mut length_buffer = [0_u8; 4];
@@ -77,6 +79,12 @@ fn read_header_packets(read_buffer: &mut impl Read) -> Result<Vec<Vec<u8>>, Cryp
 				.read_exact(&mut length_buffer)
 				.map_err(|e| Crypt4GHError::ReadHeaderPacketLengthError(e.into()))?;
 			let length = u64::from(packet_body_length(length_buffer)?);
+			// The length field counts too: it bounds the number of packets.
+			budget = budget.checked_sub(length + 4).ok_or_else(|| {
+				Crypt4GHError::ParseHeaderPacketLengthError(
+					format!("header packets exceed {MAX_HEADER_SIZE} bytes").into(),
+				)
+			})?;
 
 			let mut packet = Vec::new();
 			read_buffer
@@ -94,6 +102,11 @@ fn read_header_packets(read_buffer: &mut impl Read) -> Result<Vec<Vec<u8>>, Cryp
 }
 
 const CHUNK_SIZE: usize = 4096;
+
+/// Largest header accepted when reading, in bytes: all header packets including their length
+/// fields. The specification sets no limit. 16 MiB holds about 150 000 recipients, or an edit
+/// list of two million lengths.
+pub const MAX_HEADER_SIZE: u64 = 16 * 1024 * 1024;
 
 /// Size of the encrypted segments.
 pub const SEGMENT_SIZE: usize = 65_536;
@@ -180,6 +193,7 @@ impl std::fmt::Debug for Keys {
 /// Reads from the `read_buffer` and writes the encrypted data (for every `recipient_key`) to `write_buffer`.
 /// If the range is specified, it will only encrypt the bytes from `range_start` to `range_start` + `range_span`.
 /// In case that `range_span` is none, it will encrypt from `range_start` to the end of the input.
+/// `Some(0)` is an error, as in [`decrypt`] and [`rearrange`]; nothing is read or written.
 pub fn encrypt<R: Read, W: Write>(
 	recipient_keys: &HashSet<Keys>,
 	read_buffer: &mut R,
@@ -189,6 +203,11 @@ pub fn encrypt<R: Read, W: Write>(
 ) -> Result<(), Crypt4GHError> {
 	if recipient_keys.is_empty() {
 		return Err(Crypt4GHError::NoRecipients);
+	}
+
+	// Upstream treated an empty span as "the whole file" and encrypted everything.
+	if range_span == Some(0) {
+		return Err(Crypt4GHError::InvalidRangeSpan(range_span));
 	}
 
 	log::info!("Encrypting the file");
@@ -220,8 +239,6 @@ pub fn encrypt<R: Read, W: Write>(
 
 	log::info!("Streaming content");
 
-	let mut segment = [0_u8; SEGMENT_SIZE];
-
 	// SynapticFour: one fresh random nonce per segment (Crypt4GH spec 3.3).
 	// Upstream drew a single nonce here and reused it for every segment.
 	let key = Zeroizing::new(Key::from(*session_key));
@@ -231,48 +248,25 @@ pub fn encrypt<R: Read, W: Write>(
 		Ok(nonce)
 	};
 
-	// The whole file
-	match range_span {
-		None | Some(0) => loop {
-			let segment_len = read_buffer.read(&mut segment)?;
-			if segment_len == 0 {
-				break;
-			} else if segment_len < SEGMENT_SIZE {
-				let (data, _) = segment.split_at(segment_len);
-				let encrypted_data = encrypt_segment(data, fresh_nonce()?, &key)?;
-				write_buffer.write_all(&encrypted_data)?;
-				break;
-			} else {
-				let encrypted_data = encrypt_segment(&segment, fresh_nonce()?, &key)?;
-				write_buffer.write_all(&encrypted_data)?;
-			}
-		},
-		Some(mut remaining_length) => {
-			while remaining_length > 0 {
-				let segment_len = read_buffer.read(&mut segment)?;
+	let mut segment = Vec::with_capacity(SEGMENT_SIZE);
+	let mut remaining = range_span;
+	loop {
+		let wanted = remaining.map_or(SEGMENT_SIZE, |left| left.min(SEGMENT_SIZE));
 
-				// Stop
-				if segment_len >= remaining_length {
-					let (data, _) = segment.split_at(remaining_length);
-					let encrypted_data = encrypt_segment(data, fresh_nonce()?, &key)?;
-					write_buffer.write_all(&encrypted_data)?;
-					break;
-				}
+		// `read` may return less than a segment before the end of the input (pipes, sockets),
+		// so only a segment that stays short after reading to the limit is the last one.
+		segment.clear();
+		let segment_len = read_buffer.by_ref().take(wanted as u64).read_to_end(&mut segment)?;
+		if segment_len == 0 {
+			break;
+		}
 
-				// Not a full segment
-				if segment_len < SEGMENT_SIZE {
-					let (data, _) = segment.split_at(segment_len);
-					let encrypted_data = encrypt_segment(data, fresh_nonce()?, &key)?;
-					write_buffer.write_all(&encrypted_data)?;
-					break;
-				}
+		write_buffer.write_all(&encrypt_segment(&segment, fresh_nonce()?, &key)?)?;
 
-				let encrypted_data = encrypt_segment(&segment, fresh_nonce()?, &key)?;
-				write_buffer.write_all(&encrypted_data)?;
-
-				remaining_length -= segment_len;
-			}
-		},
+		if segment_len < SEGMENT_SIZE {
+			break;
+		}
+		remaining = remaining.map(|left| left - segment_len);
 	}
 
 	log::info!("Encryption Successful");
@@ -315,8 +309,9 @@ pub fn encrypt_segment(data: &[u8], nonce: Nonce, key: &Key) -> Result<Vec<u8>, 
 /// Reads from the `read_buffer` and writes the decrypted data to `write_buffer`.
 ///
 /// Reads from the `read_buffer` and writes the decrypted data to `write_buffer`.
-/// If the range is specified, it will only encrypt the bytes from `range_start` to `range_start` + `range_span`.
-/// In case that `range_span` is none, it will encrypt from `range_start` to the end of the input.
+/// If the range is specified, it will only write the `range_span` decrypted bytes starting at `range_start`.
+/// In case that `range_span` is none, it will write from `range_start` to the end of the input.
+/// `Some(0)` is an error.
 /// If `sender_pubkey` is specified the program will check that the `recipient_key` in the message
 /// is the same as the `sender_pubkey`.
 pub fn decrypt<R: Read, W: Write>(
@@ -332,7 +327,11 @@ pub fn decrypt<R: Read, W: Write>(
 			log::info!("Decrypting file | Range: [{}, EOF)", range_start);
 		},
 		|span| {
-			log::info!("Decrypting file | Range: [{}, {})", range_start, range_start + span + 1);
+			log::info!(
+				"Decrypting file | Range: [{}, {})",
+				range_start,
+				range_start.saturating_add(span)
+			);
 		},
 	);
 
