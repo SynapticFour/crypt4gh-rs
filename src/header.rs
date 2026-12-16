@@ -168,12 +168,26 @@ fn decrypt(
 	keys: &[Keys],
 	sender_pubkey: &Option<Vec<u8>>,
 ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
-	let mut decrypted_packets = Vec::new();
+	let mut decrypted_packets: Vec<Vec<u8>> = Vec::new();
+	let mut opened_by = Vec::new();
 	let mut ignored_packets = Vec::new();
 
 	for packet in encrypted_packets {
 		match decrypt_packet(&packet, keys, sender_pubkey) {
-			Ok(decrypted_packet) => decrypted_packets.push(decrypted_packet),
+			Ok((key_index, mut decrypted_packet)) => {
+				// A file for several recipients holds each packet once per recipient. With the keys of
+				// more than one of them, keep one copy: two edit lists would be an error.
+				let is_copy = opened_by
+					.iter()
+					.zip(&decrypted_packets)
+					.any(|(&other, packet)| other != key_index && *packet == decrypted_packet);
+				if is_copy {
+					decrypted_packet.zeroize();
+				} else {
+					opened_by.push(key_index);
+					decrypted_packets.push(decrypted_packet);
+				}
+			},
 			Err(e) => {
 				log::warn!("Ignoring packet because: {}", e);
 				ignored_packets.push(packet);
@@ -184,26 +198,32 @@ fn decrypt(
 	(decrypted_packets, ignored_packets)
 }
 
-fn decrypt_packet(packet: &[u8], keys: &[Keys], sender_pubkey: &Option<Vec<u8>>) -> Result<Vec<u8>, Crypt4GHError> {
+/// Decrypts a header packet with the first of `keys` that opens it. Returns the key's index and
+/// the plaintext, or the error of the last key tried.
+fn decrypt_packet(
+	packet: &[u8],
+	keys: &[Keys],
+	sender_pubkey: &Option<Vec<u8>>,
+) -> Result<(usize, Vec<u8>), Crypt4GHError> {
 	let packet_encryption_method = le_u32(packet).ok_or(Crypt4GHError::ReadPacketEncryptionMethod)?;
 
 	log::debug!("Header Packet Encryption Method: {}", packet_encryption_method);
 
-	for key in keys {
+	let mut error = Crypt4GHError::UnableToEncryptPacket("Error encrypting".to_string());
+	for (index, key) in keys.iter().enumerate() {
 		if packet_encryption_method != u32::from(key.method) {
 			continue;
 		}
 
 		match packet_encryption_method {
-			0 => {
-				let plaintext_packet = decrypt_x25519_chacha20_poly1305(&packet[4..], &key.privkey, sender_pubkey);
-				//log::debug!("Decrypting packet: {:?}\n into plaintext packet: {:?}\n", &packet[8..], &plaintext_packet);
-				return plaintext_packet;
+			0 => match decrypt_x25519_chacha20_poly1305(&packet[4..], &key.privkey, sender_pubkey) {
+				Ok(plaintext_packet) => return Ok((index, plaintext_packet)),
+				Err(e) => error = e,
 			},
 			n => return Err(Crypt4GHError::BadHeaderEncryptionMethod(n)),
 		}
 	}
-	Err(Crypt4GHError::UnableToEncryptPacket("Error encrypting".to_string()))
+	Err(error)
 }
 
 fn decrypt_x25519_chacha20_poly1305(
@@ -450,7 +470,13 @@ fn plan_rearrangement(
 			(a, b) => a.or(b),
 		};
 		if hi.is_none_or(|hi| lo < hi) {
-			wanted.push((start + (lo - out_pos), hi.map(|hi| start + (hi - out_pos))));
+			// The old edit list comes from the file: a forged one can start near 2^64. No data exists
+			// there, so saturated positions select nothing.
+			let first = start.saturating_add(lo - out_pos);
+			let end = hi.map(|hi| start.saturating_add(hi - out_pos));
+			if end.is_none_or(|end| first < end) {
+				wanted.push((first, end));
+			}
 		}
 		match out_end {
 			Some(out_end) => out_pos = out_end,
@@ -588,10 +614,11 @@ pub fn rearrange<'a>(
 
 	let hash_keys = keys.into_iter().collect::<HashSet<Keys>>();
 
-	let final_packets = packets
-		.iter()
-		.map(|packet| encrypt(packet, &hash_keys).map(|encrypted_packets| encrypted_packets.concat()))
-		.collect::<Result<Vec<Vec<u8>>, Crypt4GHError>>()?;
+	// One header packet per packet and key.
+	let mut final_packets = Vec::new();
+	for packet in packets.iter() {
+		final_packets.extend(encrypt(packet, &hash_keys)?);
+	}
 
 	Ok((final_packets, segment_oracle))
 }
@@ -600,6 +627,35 @@ pub fn rearrange<'a>(
 mod tests {
 
 	use super::*;
+
+	/// Edit lists and ranges up to the largest values: no overflow, and the new edit list keeps at
+	/// most the requested number of bytes.
+	#[test]
+	fn plan_rearrangement_survives_extreme_values() {
+		const M: u64 = u64::MAX;
+		let values = [0, 1, 5, 65_535, 65_536, 65_537, M / 2, M - 65_536, M - 1, M];
+		let mut lists = vec![vec![]];
+		let mut longest = lists.clone();
+		for _ in 0..4 {
+			longest = longest
+				.iter()
+				.flat_map(|list| values.map(|value| [&list[..], &[value]].concat()))
+				.collect();
+			lists.extend(longest.clone());
+		}
+		for list in &lists {
+			for start in values {
+				for span in [None, Some(1), Some(5), Some(100_000), Some(M)] {
+					let (_, edits) = plan_rearrangement(list, start, span);
+					if let Some(span) = span {
+						assert_eq!(edits.len() % 2, 0, "{list:?} {start} {span}");
+						let kept: u128 = edits.iter().skip(1).step_by(2).map(|&n| u128::from(n)).sum();
+						assert!(kept <= u128::from(span), "{list:?} {start} {span}");
+					}
+				}
+			}
+		}
+	}
 
 	#[test]
 	fn enum_serialization_0() {

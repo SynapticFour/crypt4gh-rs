@@ -124,6 +124,12 @@ round trips, re-wrapping, ranges and region tickets.
   `abc50` meant 50.
 - **Malformed public key files and private keys shorter than 32 bytes are errors instead of panics.**
 - `encrypt` skips the bytes before `range_start` without keeping them in memory.
+- **Every key is tried.** `decrypt`, `reencrypt` and `rearrange` tried only the first of several keys
+  on each header packet, so a file for the second key did not open. `reencrypt` without `trim`
+  therefore now re-encrypts the packets of every given key instead of passing the others' through.
+- **`rearrange` with several keys** writes one header packet per key. It joined them into one packet
+  that no key could open, and reported success. Tests: `tests/multiple_keys.rs`.
+- A forged edit list with values near 2^64 no longer overflows in `rearrange`.
 - `-v` no longer logs the salt and nonce of key files; logging the nonce panicked on a truncated key.
 
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).
