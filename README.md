@@ -21,6 +21,19 @@ crypt4gh = { git = "https://github.com/SynapticFour/crypt4gh-rs", rev = "<commit
 Depend on it as usual (`crypt4gh = "0.4"`). If the workspace uses `cargo deny` with
 `unknown-git = "deny"`, add `https://github.com/SynapticFour/crypt4gh-rs` to `allow-git`.
 
+Because the version string is the same, a workspace without this patch silently builds the crates.io
+release, which reuses one nonce for the whole file. Check for that in the workspace's CI:
+
+```sh
+if grep -A2 '^name = "crypt4gh"$' Cargo.lock | grep -q 'registry+'; then
+  echo "crypt4gh comes from crates.io, not from SynapticFour/crypt4gh-rs" >&2; exit 1
+fi
+```
+
+Do not pin `v0.4.1-s4.1` or `v0.4.1-s4.2`: they apply edit lists incorrectly. Tags up to and
+including `v0.4.1-s4.3` can truncate input in `encrypt` (see
+[docs/CHANGES-FROM-UPSTREAM.md](docs/CHANGES-FROM-UPSTREAM.md), "Full input").
+
 The library does not compile the command-line tool's dependencies. The `crypt4gh` binary needs
 `--features bin`.
 
@@ -39,6 +52,10 @@ Listed with reasons in [docs/CHANGES-FROM-UPSTREAM.md](docs/CHANGES-FROM-UPSTREA
 - ranged decryption (`range_start`, `range_span`) returns the requested bytes;
 - edit lists, padded header packets and multiple data keys follow the GA4GH specification
   (`tests/spec_conformance.rs`);
+- `encrypt` reads its whole input from pipes and sockets, and an empty range is an error instead of
+  the whole file;
+- new private key files are readable by their owner only (0600);
+- headers over 16 MiB are refused;
 - no secret key material in logs, and secrets are wiped from memory after use;
 - random bytes straight from the operating system; malformed keys are errors, not panics;
 - `curve25519-dalek` 5.1 and the current RustCrypto crates, no GPL dependency, command-line
