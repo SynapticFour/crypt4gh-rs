@@ -133,3 +133,72 @@ fn a_wrong_key_opens_nothing() {
 		.map(|v| v.is_empty())
 		.unwrap_or(true));
 }
+
+/// Hands out at most `step` bytes per `read`, as a pipe or a socket may.
+struct Trickle<'a> {
+	data: &'a [u8],
+	step: usize,
+}
+
+impl std::io::Read for Trickle<'_> {
+	fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+		let n = self.step.min(buf.len());
+		std::io::Read::read(&mut self.data, &mut buf[..n])
+	}
+}
+
+fn try_encrypt(
+	pk: &[u8],
+	input: &mut impl std::io::Read,
+	start: usize,
+	span: Option<usize>,
+) -> (Vec<u8>, Result<(), crypt4gh::error::Crypt4GHError>) {
+	let ephemeral = crypt4gh::keys::generate_private_key().expect("generate ephemeral key");
+	let recipients = HashSet::from([Keys {
+		method: 0,
+		privkey: ephemeral[..32].to_vec(),
+		recipient_pubkey: pk.to_vec(),
+	}]);
+	let mut out = Vec::new();
+	let result = crypt4gh::encrypt(&recipients, input, &mut out, start, span);
+	(out, result)
+}
+
+/// `encrypt` took the first short read for the end of the input and reported success.
+#[test]
+fn short_reads_do_not_truncate_the_input() {
+	let p = pair();
+	let len = 2 * SEGMENT + 777;
+	let plaintext: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+	for step in [1000, SEGMENT - 1, SEGMENT, len] {
+		for (start, span) in [
+			(0, None),
+			(5, None),
+			(0, Some(SEGMENT)),
+			(10, Some(SEGMENT + 20)),
+			(10, Some(len)), // past the end
+		] {
+			let mut input = Trickle { data: &plaintext, step };
+			let (c4gh, result) = try_encrypt(&p.pk, &mut input, start, span);
+			result.unwrap();
+			let end = span.map_or(len, |span| len.min(start + span));
+			assert!(
+				decrypt(&p, &c4gh, 0, None).unwrap() == plaintext[start..end],
+				"step {step}, range {start} {span:?}"
+			);
+			assert_eq!(segment_nonces(&c4gh).len(), (end - start).div_ceil(SEGMENT));
+		}
+	}
+}
+
+/// `encrypt` took an empty span for "no span" and encrypted the whole input.
+#[test]
+fn an_empty_span_is_an_error_and_writes_nothing() {
+	let p = pair();
+	let (out, result) = try_encrypt(&p.pk, &mut &[7_u8; 100][..], 10, Some(0));
+	assert!(matches!(
+		result,
+		Err(crypt4gh::error::Crypt4GHError::InvalidRangeSpan(Some(0)))
+	));
+	assert!(out.is_empty());
+}

@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fs::remove_file;
 use std::io;
 use std::io::stdin;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Parser;
 use cli::{Args, Command};
@@ -30,8 +30,8 @@ const PASSPHRASE: &str = "C4GH_PASSPHRASE";
 fn parse_range(arg: Option<String>) -> Result<(usize, Option<usize>), Crypt4GHError> {
 	match arg {
 		Some(range) => {
-			// Capture regex <start-span>
-			let range_regex = Regex::new(r"(?P<start>[\d]+)-?(?P<end>[\d]+)?").expect("Bad range regex");
+			// The whole argument must match: a typo such as 10:20 would otherwise mean "10 to the end".
+			let range_regex = Regex::new(r"^(?P<start>[0-9]+)(?:-(?P<end>[0-9]+))?$").expect("Bad range regex");
 
 			match range_regex.captures(&range) {
 				Some(matched_range) => {
@@ -105,12 +105,13 @@ fn build_recipients(recipient_pk: &[PathBuf], sk: &[u8]) -> Result<HashSet<Keys>
 	} else {
 		recipient_pk
 			.iter()
-			.filter(|&pk| Path::new(pk).exists())
 			.map(|pk| {
 				Ok(Keys {
 					method: 0,
 					privkey: sk.to_vec(),
-					recipient_pubkey: get_public_key(PathBuf::from(pk))?,
+					recipient_pubkey: get_public_key(PathBuf::from(pk)).inspect_err(|_| {
+						log::error!("Cannot use recipient public key {}", pk.display());
+					})?,
 				})
 			})
 			.collect()
@@ -194,6 +195,30 @@ fn run_reencrypt(sk: Option<PathBuf>, recipient_pk: &[PathBuf], trim: bool) -> R
 	crypt4gh::reencrypt(&keys, &recipient_keys, &mut io::stdin(), &mut io::stdout(), trim)
 }
 
+/// Replaces a leading `~/` with the home directory. The shell does not do it for the default
+/// key paths (or for `--sk=~/key`).
+fn expand_home(path: PathBuf) -> Result<PathBuf, Crypt4GHError> {
+	match path.strip_prefix("~") {
+		Ok(rest) => std::env::home_dir()
+			.filter(|home| !home.as_os_str().is_empty())
+			.map(|home| home.join(rest))
+			.ok_or_else(|| Crypt4GHError::UnableToWrite(format!("{}: no home directory", path.display()).into())),
+		Err(_) => Ok(path),
+	}
+}
+
+/// Creates the directory of the default key paths, accessible only to its owner.
+fn create_default_key_dir() -> Result<(), Crypt4GHError> {
+	let dir = expand_home(PathBuf::from("~/.c4gh"))?;
+	let mut builder = std::fs::DirBuilder::new();
+	builder.recursive(true);
+	#[cfg(unix)]
+	std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+	builder
+		.create(&dir)
+		.map_err(|e| Crypt4GHError::UnableToWrite(format!("{}: {e}", dir.display()).into()))
+}
+
 fn run_keygen(
 	sk: PathBuf,
 	pk: PathBuf,
@@ -203,8 +228,11 @@ fn run_keygen(
 ) -> Result<(), Crypt4GHError> {
 	// Prepare key files
 
-	let seckey = sk;
-	let pubkey = pk;
+	if [&sk, &pk].iter().any(|path| path.starts_with("~/.c4gh")) {
+		create_default_key_dir()?;
+	}
+	let seckey = expand_home(sk)?;
+	let pubkey = expand_home(pk)?;
 
 	for key in &[seckey.to_owned(), pubkey.to_owned()] {
 		// If key exists and it is a file

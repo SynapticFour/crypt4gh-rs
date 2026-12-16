@@ -11,6 +11,10 @@
 //!   the client's `tx` and the server's `rx` are the first half, the client's
 //!   `rx` and the server's `tx` the second.
 //!
+//! Unlike `crypto_kx` 0.2.1, and like libsodium, an exchange whose shared secret is all zeros
+//! is an error (RFC 7748, section 6.1): the peer's public key then has low order and anyone can
+//! compute the session keys.
+//!
 //! Known-answer tests below were produced with `crypto_kx` 0.2.1.
 
 use blake2::{Blake2b512, Digest};
@@ -20,6 +24,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// Wrong slice length for a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidLength;
+
+/// The peer's public key has low order: the shared secret would be all zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowOrderPublicKey;
 
 /// An X25519 secret key. Overwritten with zeros when dropped.
 #[derive(Clone)]
@@ -121,17 +129,17 @@ impl Keypair {
 	}
 
 	/// Client side: `tx` encrypts towards the server.
-	pub fn session_keys_to(&self, server_pk: &PublicKey) -> ClientSessionKeys {
+	pub fn session_keys_to(&self, server_pk: &PublicKey) -> Result<ClientSessionKeys, LowOrderPublicKey> {
 		// crypto_kx: the client sends with the first half of the hash.
-		let (first, second) = self.gen_session_keys(server_pk, &self.public, server_pk);
-		ClientSessionKeys { tx: first, rx: second }
+		let (first, second) = self.gen_session_keys(server_pk, &self.public, server_pk)?;
+		Ok(ClientSessionKeys { tx: first, rx: second })
 	}
 
 	/// Server side: `rx` equals the client's `tx`.
-	pub fn session_keys_from(&self, client_pk: &PublicKey) -> ServerSessionKeys {
+	pub fn session_keys_from(&self, client_pk: &PublicKey) -> Result<ServerSessionKeys, LowOrderPublicKey> {
 		// The server receives with the first half, what the client sends with.
-		let (first, second) = self.gen_session_keys(client_pk, client_pk, &self.public);
-		ServerSessionKeys { rx: first, tx: second }
+		let (first, second) = self.gen_session_keys(client_pk, client_pk, &self.public)?;
+		Ok(ServerSessionKeys { rx: first, tx: second })
 	}
 
 	fn gen_session_keys(
@@ -139,8 +147,12 @@ impl Keypair {
 		other_pk: &PublicKey,
 		client_pk: &PublicKey,
 		server_pk: &PublicKey,
-	) -> (SessionKey, SessionKey) {
+	) -> Result<(SessionKey, SessionKey), LowOrderPublicKey> {
 		let mut shared = other_pk.0.mul_clamped(self.secret.0);
+		// Compares in constant time.
+		if shared == MontgomeryPoint([0; 32]) {
+			return Err(LowOrderPublicKey);
+		}
 		let mut hasher = Blake2b512::new();
 		hasher.update(shared.as_bytes());
 		hasher.update(client_pk.as_ref());
@@ -151,7 +163,7 @@ impl Keypair {
 		keys.0 .0.copy_from_slice(&out[..32]);
 		keys.1 .0.copy_from_slice(&out[32..]);
 		out.as_mut_slice().zeroize();
-		keys
+		Ok(keys)
 	}
 }
 
@@ -213,14 +225,38 @@ mod tests {
 			let b = Keypair::from(SecretKey::from(h(v[1])));
 			assert_eq!(a.public().as_ref(), &h(v[2]));
 			assert_eq!(b.public().as_ref(), &h(v[3]));
-			let client = a.session_keys_to(b.public());
+			let client = a.session_keys_to(b.public()).unwrap();
 			assert_eq!(client.tx.as_ref(), &h(v[4]));
 			assert_eq!(client.rx.as_ref(), &h(v[5]));
-			let server = b.session_keys_from(a.public());
+			let server = b.session_keys_from(a.public()).unwrap();
 			assert_eq!(server.rx.as_ref(), client.tx.as_ref());
 			assert_eq!(server.tx.as_ref(), client.rx.as_ref());
 			let raw = PublicKey::from(h(v[1]));
-			assert_eq!(a.session_keys_to(&raw).tx.as_ref(), &h(v[6]));
+			assert_eq!(a.session_keys_to(&raw).unwrap().tx.as_ref(), &h(v[6]));
+		}
+	}
+
+	/// The low-order points of curve25519 and its twist (the list libsodium refuses), each also
+	/// with the top bit set, which X25519 ignores.
+	#[test]
+	fn rejects_low_order_public_keys() {
+		let pair = Keypair::from(SecretKey::from([0x42; 32]));
+		for point in [
+			"0000000000000000000000000000000000000000000000000000000000000000",
+			"0100000000000000000000000000000000000000000000000000000000000000",
+			"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+			"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+			"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+			"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+			"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		] {
+			for top_bit in [0, 0x80] {
+				let mut bytes = h(point);
+				bytes[31] |= top_bit;
+				let peer = PublicKey::from(bytes);
+				assert!(pair.session_keys_to(&peer).is_err(), "{bytes:02x?}");
+				assert!(pair.session_keys_from(&peer).is_err(), "{bytes:02x?}");
+			}
 		}
 	}
 

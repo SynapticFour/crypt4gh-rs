@@ -101,5 +101,29 @@ round trips, re-wrapping, ranges and region tickets.
   of private key files are wiped after use, and the RustCrypto cipher states with their
   `zeroize` features. Copies that callers make, and copies the compiler makes on the stack, are
   outside this crate's reach. `tests/zeroize.rs` checks that the key types are `ZeroizeOnDrop`.
+- **Full input (after v0.4.1-s4.3).** `encrypt` took any read shorter than a segment for the end of
+  the input, stopped there and reported success. Pipes, sockets and custom `Read` types return
+  short reads at any time, so the output could lack the rest of the data; regular files normally
+  do not. Files encrypted from such a source with an earlier version should be checked against
+  the original's length. Tests: `tests/segments.rs`.
+- **An empty span is an error in `encrypt`** as in `decrypt` and `rearrange`. `Some(0)` meant the
+  whole input, and the command line produces it for `--range 10-11`. Callers that passed
+  `Some(0)` for "everything" must pass `None`.
+- **Private key files have mode 0600** from the moment they are created. `generate_keys` left
+  them 0444, readable by every local user; keys written by earlier versions need `chmod 600`.
+  It also returns `UnableToWrite` instead of panicking when a file cannot be written.
+- **Limits on announced lengths.** All header packets together may be at most 16 MiB
+  (`MAX_HEADER_SIZE`), a string in an OpenSSH key at most 1 MiB.
+- **Command line:** a recipient key that does not exist is an error instead of being skipped, and
+  `keygen` expands `~` in its default paths and creates `~/.c4gh` (0700). Tests:
+  `tests/cli_safety.rs`.
+- **Low-order public keys are refused** (`src/kx.rs`), as in libsodium. With such a key, for example
+  32 zero bytes, the shared secret is all zeros and anyone can decrypt the file. `crypto_kx` 0.2.1
+  does not check this. `session_keys_to` and `session_keys_from` return a `Result`.
+- **`--range` must match `<start>` or `<start-end>` exactly.** `10:20` and `10-` meant "10 to the end",
+  `abc50` meant 50.
+- **Malformed public key files and private keys shorter than 32 bytes are errors instead of panics.**
+- `encrypt` skips the bytes before `range_start` without keeping them in memory.
+- `-v` no longer logs the salt and nonce of key files; logging the nonce panicked on a truncated key.
 
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).

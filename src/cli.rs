@@ -16,6 +16,7 @@ pub enum Command {
 
 		/// Byte range as <start-end> or just <start> (to the end). <start-end> yields end - start - 1
 		/// bytes, from start up to end - 2, as the Python reference CLI does; e.g. 10-15 gives bytes 10-13.
+		/// A range of zero bytes, such as 10-11, is an error.
 		#[clap(long)]
 		range: Option<String>,
 	},
@@ -31,6 +32,7 @@ pub enum Command {
 
 		/// Byte range as <start-end> or just <start> (to the end). <start-end> yields end - start - 1
 		/// bytes, from start up to end - 2, as the Python reference CLI does; e.g. 10-15 gives bytes 10-13.
+		/// A range of zero bytes, such as 10-11, is an error.
 		#[clap(long)]
 		range: Option<String>,
 	},
@@ -42,6 +44,7 @@ pub enum Command {
 
 		/// Byte range as <start-end> or just <start> (to the end). <start-end> yields end - start - 1
 		/// bytes, from start up to end - 2, as the Python reference CLI does; e.g. 10-15 gives bytes 10-13.
+		/// A range of zero bytes, such as 10-11, is an error.
 		#[clap(long)]
 		range: Option<String>,
 	},

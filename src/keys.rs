@@ -6,9 +6,9 @@ use aes::cipher::block_padding::NoPadding;
 use aes::cipher::{BlockModeDecrypt, StreamCipher};
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use base64::engine::general_purpose;
@@ -85,11 +85,18 @@ fn load_from_pem(filepath: &PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 		.map_err(move |e| Crypt4GHError::BadBase64Error(e.into()))
 }
 
+/// Longest string accepted in an OpenSSH key. Its 32-bit length field allows 4 GiB; the longest
+/// string in a real ed25519 key is a few hundred bytes plus the comment.
+const MAX_SSH_STRING: u32 = 1024 * 1024;
+
 fn decode_string_ssh(stream: &mut impl BufRead) -> Result<Vec<u8>, Crypt4GHError> {
 	// Get data len
 	let mut slen = [0_u8; 4];
 	stream.read_exact(&mut slen)?;
 	let len = u32::from_be_bytes(slen);
+	if len > MAX_SSH_STRING {
+		return Err(Crypt4GHError::InvalidSSHKey);
+	}
 
 	// Get data
 	let mut data = vec![0_u8; len as usize];
@@ -172,7 +179,6 @@ fn parse_c4gh_private_key(
 			kdfoptions[3],
 		]));
 		salt = Some(kdfoptions[4..].to_vec());
-		log::debug!("Salt: {:02x?}", salt);
 		log::debug!("Rounds: {}", rounds.unwrap());
 	}
 
@@ -194,7 +200,6 @@ fn parse_c4gh_private_key(
 	let passphrase = Zeroizing::new(callback?);
 
 	let shared_key = derive_key(&kdfname, &passphrase, salt, rounds, 32)?;
-	log::debug!("Nonce: {:02x?}", &private_data[0..12]);
 
 	if private_data.len() < 12 {
 		return Err(Crypt4GHError::InvalidKeyFormat);
@@ -255,7 +260,6 @@ fn parse_ssh_private_key(
 				}
 
 				// Log
-				log::debug!("Salt: {:02x?}", salt);
 				log::debug!("Rounds: {:?}", rounds);
 			}
 		},
@@ -462,11 +466,11 @@ pub fn get_public_key(key_path: PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 			else if lines_vec[0].contains("CRYPT4GH") {
 				log::info!("Loading a Crypt4GH public key");
 				general_purpose::STANDARD
-					.decode(&lines_vec[1])
+					.decode(lines_vec.get(1).ok_or(Crypt4GHError::InvalidKeyFormat)?)
 					.map_err(|e| Crypt4GHError::BadBase64Error(e.into()))
 			}
 			// SSH key
-			else if lines_vec[0].len() >= 4 && lines_vec[0].get(0..4).unwrap() == "ssh-" {
+			else if lines_vec[0].starts_with("ssh-") {
 				log::info!("Loading an OpenSSH public key");
 				Ok(ssh_get_public_key(&lines_vec[0])?.to_vec())
 			}
@@ -483,18 +487,14 @@ pub fn get_public_key(key_path: PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 }
 
 fn ssh_get_public_key(line: &str) -> Result<[u8; 32], Crypt4GHError> {
-	if &line[4..11] != "ed25519" {
-		return Err(Crypt4GHError::InvalidSSHKey);
-	}
+	// "ssh-ed25519 <base64> [comment]"
+	let encoded = line
+		.strip_prefix("ssh-ed25519 ")
+		.and_then(|rest| rest.split(' ').next())
+		.ok_or(Crypt4GHError::InvalidSSHKey)?;
 
 	let pkey = general_purpose::STANDARD
-		.decode(
-			line[12..]
-				.split(' ')
-				.take(1)
-				.next()
-				.ok_or(Crypt4GHError::InvalidSSHKey)?,
-		)
+		.decode(encoded)
 		.map_err(|e| Crypt4GHError::BadBase64Error(e.into()))?;
 	let mut pkey_stream = Cursor::new(pkey);
 
@@ -556,6 +556,8 @@ pub fn generate_private_key() -> Result<Vec<u8>, Crypt4GHError> {
 /// keys following the [`Crypt4GH` format](https://ega-archive.github.io/crypt4gh-rust/3_key_format.html).
 /// The passphrase callback should return a string that will be used to encode the keys. You can add
 /// an optional comment at the end of the keys.
+///
+/// On Unix only the owner can read and write the private key file (mode 0600).
 pub fn generate_keys(
 	seckey: PathBuf,
 	pubkey: PathBuf,
@@ -563,39 +565,51 @@ pub fn generate_keys(
 	comment: Option<String>,
 ) -> Result<(), Crypt4GHError> {
 	let skpk = Zeroizing::new(generate_private_key()?);
-
-	// set_readonly(false) used to follow here; on Unix it makes the file
-	// world-writable. The default permissions of File::create are kept.
-	let mut pk_file = File::create(pubkey).expect("Unable to create public key file");
-
-	// Write public key
 	let (sk, pk) = skpk.split_at(32);
 	log::debug!("Public Key: {:02x?}", pk);
-	pk_file.write_all(b"-----BEGIN CRYPT4GH PUBLIC KEY-----\n").unwrap();
-	pk_file
-		.write_all(general_purpose::STANDARD.encode(pk).as_bytes())
-		.unwrap();
-	pk_file.write_all(b"\n-----END CRYPT4GH PUBLIC KEY-----\n").unwrap();
 
-	// Secret key file open
-	let mut sk_file = File::create(seckey).unwrap();
-
-	// Write secret key
+	// Everything that can fail without touching the disk comes first.
 	let passphrase = Zeroizing::new(passphrase?);
 	// Not encrypted when the passphrase is empty, so wiped as well.
 	let sk_encrypted = Zeroizing::new(encode_private_key(sk, &passphrase, comment)?);
-	sk_file.write_all(b"-----BEGIN CRYPT4GH PRIVATE KEY-----\n").unwrap();
-	sk_file
-		.write_all(Zeroizing::new(general_purpose::STANDARD.encode(sk_encrypted.as_slice())).as_bytes())
-		.unwrap();
-	sk_file.write_all(b"\n-----END CRYPT4GH PRIVATE KEY-----\n").unwrap();
+	let sk_base64 = Zeroizing::new(general_purpose::STANDARD.encode(sk_encrypted.as_slice()));
 
-	// Secret key file permissions (read only)
-	let mut permissions = sk_file.metadata().unwrap().permissions();
-	permissions.set_readonly(true);
-	sk_file.set_permissions(permissions).unwrap();
+	let write_error =
+		|path: &Path, e: std::io::Error| Crypt4GHError::UnableToWrite(format!("{}: {e}", path.display()).into());
 
-	Ok(())
+	// The public key keeps the default permissions of File::create.
+	File::create(&pubkey)
+		.and_then(|mut file| {
+			file.write_all(b"-----BEGIN CRYPT4GH PUBLIC KEY-----\n")?;
+			file.write_all(general_purpose::STANDARD.encode(pk).as_bytes())?;
+			file.write_all(b"\n-----END CRYPT4GH PUBLIC KEY-----\n")
+		})
+		.map_err(|e| write_error(&pubkey, e))?;
+
+	create_private_file(&seckey)
+		.and_then(|mut file| {
+			file.write_all(b"-----BEGIN CRYPT4GH PRIVATE KEY-----\n")?;
+			file.write_all(sk_base64.as_bytes())?;
+			file.write_all(b"\n-----END CRYPT4GH PRIVATE KEY-----\n")
+		})
+		.map_err(|e| write_error(&seckey, e))
+}
+
+/// Creates (or empties) a file that only its owner can read and write: mode 0600 on Unix, set
+/// before anything is written. Elsewhere the directory's permissions apply.
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+	let mut options = OpenOptions::new();
+	options.write(true).create(true).truncate(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+		let file = options.mode(0o600).open(path)?;
+		// `mode` only applies to a new file; an existing one keeps its permissions.
+		file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+		Ok(file)
+	}
+	#[cfg(not(unix))]
+	options.open(path)
 }
 
 /// Fills `buf` from the operating system's random number generator.
@@ -643,8 +657,6 @@ fn encode_private_key(skpk: &[u8], passphrase: &str, comment: Option<String>) ->
 		if encrypted_key.len() != 48 {
 			return Err(Crypt4GHError::BadKey);
 		}
-
-		log::debug!("Salt: {:02x?}", salt);
 
 		[
 			C4GH_MAGIC_WORD.to_vec(),
@@ -738,6 +750,39 @@ mod openssh_ed25519_tests {
 			32
 		);
 		assert_eq!(derive_key("scrypt", "pw", salt, None, 32).unwrap().len(), 32);
+	}
+
+	#[test]
+	fn malformed_public_keys_are_errors_not_panics() {
+		let path = std::env::temp_dir().join(format!("crypt4gh-malformed-{}.pub", std::process::id()));
+		for content in [
+			"",
+			"\n",
+			"-----BEGIN CRYPT4GH PUBLIC KEY-----",
+			"-----BEGIN CRYPT4GH PUBLIC KEY-----\n!!\n",
+			"ssh",
+			"ssh-",
+			"ssh-rsa",
+			"ssh-ed25519",
+			"ssh-ed25519 ",
+			"ssh-ed25519 AAAA",
+			"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5",
+			"ssh-\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+			"ss\u{20ac}",
+		] {
+			std::fs::write(&path, content).unwrap();
+			assert!(get_public_key(path.clone()).is_err(), "{content:?}");
+		}
+		std::fs::remove_file(&path).unwrap();
+	}
+
+	#[test]
+	fn oversized_ssh_string_is_refused() {
+		// The announced bytes are all there, so only the limit can refuse them.
+		let string = |len: u32| [&len.to_be_bytes()[..], &vec![0_u8; len as usize]].concat();
+		assert!(decode_string_ssh(&mut Cursor::new(string(MAX_SSH_STRING))).is_ok());
+		let res = decode_string_ssh(&mut Cursor::new(string(MAX_SSH_STRING + 1)));
+		assert!(matches!(res, Err(Crypt4GHError::InvalidSSHKey)));
 	}
 
 	#[test]

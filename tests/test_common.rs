@@ -58,32 +58,7 @@ impl CommandUnderTest {
 	#[must_use]
 	pub fn new() -> Self {
 		ensure_test_keys();
-		// To find the directory where the built binary is, we walk up the directory tree of the test binary until the
-		// parent is "target/".
-		let mut binary_path = env::current_exe().expect("need current binary path to find binary to test");
-		loop {
-			{
-				let parent = binary_path.parent();
-				assert!(
-					parent.is_some(),
-					"Failed to locate binary path from original path: {:?}",
-					env::current_exe()
-				);
-				let parent = parent.unwrap();
-				if parent.is_dir() && parent.file_name().unwrap() == "target" {
-					break;
-				}
-			}
-			binary_path.pop();
-		}
-
-		binary_path.push(if cfg!(target_os = "windows") {
-			format!("{}.exe", env!("CARGO_BIN_EXE_crypt4gh"))
-		} else {
-			env!("CARGO_BIN_EXE_crypt4gh").to_string()
-		});
-
-		let mut cmd = Command::new(binary_path);
+		let mut cmd = Command::new(env!("CARGO_BIN_EXE_crypt4gh"));
 
 		let mut work_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 		work_dir.push("tests");

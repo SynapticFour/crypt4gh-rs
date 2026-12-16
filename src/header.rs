@@ -95,8 +95,8 @@ fn encrypt_x25519_chacha20_poly1305(
 	seckey: &[u8],
 	recipient_pubkey: &[u8],
 ) -> Result<Vec<u8>, Crypt4GHError> {
-	let server_sk =
-		SecretKey::try_from(&seckey[0..SecretKey::BYTES]).map_err(|_| Crypt4GHError::BadClientPrivateKey)?;
+	let server_sk = SecretKey::try_from(seckey.get(..SecretKey::BYTES).unwrap_or_default())
+		.map_err(|_| Crypt4GHError::BadClientPrivateKey)?;
 	let client_pk = PublicKey::try_from(recipient_pubkey).map_err(|_| Crypt4GHError::BadServerPublicKey)?;
 
 	let pubkey = server_sk.public_key();
@@ -113,7 +113,9 @@ fn encrypt_x25519_chacha20_poly1305(
 	crate::keys::random_bytes(&mut nonce)?;
 
 	let keypair = Keypair::from(server_sk);
-	let server_session_keys = keypair.session_keys_from(&client_pk);
+	let server_session_keys = keypair
+		.session_keys_from(&client_pk)
+		.map_err(|_| Crypt4GHError::BadSharedKey)?;
 	let shared_key = Zeroizing::new(Key::from(*server_session_keys.rx.as_ref()));
 
 	let cipher = ChaCha20Poly1305::new(&shared_key);
@@ -225,12 +227,14 @@ fn decrypt_x25519_chacha20_poly1305(
 	let nonce = Nonce::try_from(&encrypted_part[32..44]).map_err(|_| Crypt4GHError::NoNonce)?;
 	let packet_data = &encrypted_part[44..];
 
-	let client_sk =
-		SecretKey::try_from(&privkey[0..SecretKey::BYTES]).map_err(|_| Crypt4GHError::BadClientPrivateKey)?;
+	let client_sk = SecretKey::try_from(privkey.get(..SecretKey::BYTES).unwrap_or_default())
+		.map_err(|_| Crypt4GHError::BadClientPrivateKey)?;
 	let server_pk = PublicKey::try_from(peer_pubkey).map_err(|_| Crypt4GHError::BadServerPublicKey)?;
 
 	let keypair = Keypair::from(client_sk);
-	let client_session_keys = keypair.session_keys_to(&server_pk);
+	let client_session_keys = keypair
+		.session_keys_to(&server_pk)
+		.map_err(|_| Crypt4GHError::BadSharedKey)?;
 	let shared_key = Zeroizing::new(Key::from(*client_session_keys.tx.as_ref()));
 
 	let cipher = ChaCha20Poly1305::new(&shared_key);
