@@ -55,7 +55,7 @@ Listed with reasons in [docs/CHANGES-FROM-UPSTREAM.md](docs/CHANGES-FROM-UPSTREA
 - `encrypt` reads its whole input from pipes and sockets, and an empty range is an error instead of
   the whole file;
 - new private key files are readable by their owner only (0600);
-- headers over 16 MiB are refused;
+- low-order public keys, malformed `--range` values and headers over 16 MiB are refused;
 - no secret key material in logs, and secrets are wiped from memory after use;
 - random bytes straight from the operating system; malformed keys are errors, not panics;
 - `curve25519-dalek` 5.1 and the current RustCrypto crates, no GPL dependency, command-line

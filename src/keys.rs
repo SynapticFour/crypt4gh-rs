@@ -466,11 +466,11 @@ pub fn get_public_key(key_path: PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 			else if lines_vec[0].contains("CRYPT4GH") {
 				log::info!("Loading a Crypt4GH public key");
 				general_purpose::STANDARD
-					.decode(&lines_vec[1])
+					.decode(lines_vec.get(1).ok_or(Crypt4GHError::InvalidKeyFormat)?)
 					.map_err(|e| Crypt4GHError::BadBase64Error(e.into()))
 			}
 			// SSH key
-			else if lines_vec[0].len() >= 4 && lines_vec[0].get(0..4).unwrap() == "ssh-" {
+			else if lines_vec[0].starts_with("ssh-") {
 				log::info!("Loading an OpenSSH public key");
 				Ok(ssh_get_public_key(&lines_vec[0])?.to_vec())
 			}
@@ -487,18 +487,14 @@ pub fn get_public_key(key_path: PathBuf) -> Result<Vec<u8>, Crypt4GHError> {
 }
 
 fn ssh_get_public_key(line: &str) -> Result<[u8; 32], Crypt4GHError> {
-	if &line[4..11] != "ed25519" {
-		return Err(Crypt4GHError::InvalidSSHKey);
-	}
+	// "ssh-ed25519 <base64> [comment]"
+	let encoded = line
+		.strip_prefix("ssh-ed25519 ")
+		.and_then(|rest| rest.split(' ').next())
+		.ok_or(Crypt4GHError::InvalidSSHKey)?;
 
 	let pkey = general_purpose::STANDARD
-		.decode(
-			line[12..]
-				.split(' ')
-				.take(1)
-				.next()
-				.ok_or(Crypt4GHError::InvalidSSHKey)?,
-		)
+		.decode(encoded)
 		.map_err(|e| Crypt4GHError::BadBase64Error(e.into()))?;
 	let mut pkey_stream = Cursor::new(pkey);
 
@@ -754,6 +750,30 @@ mod openssh_ed25519_tests {
 			32
 		);
 		assert_eq!(derive_key("scrypt", "pw", salt, None, 32).unwrap().len(), 32);
+	}
+
+	#[test]
+	fn malformed_public_keys_are_errors_not_panics() {
+		let path = std::env::temp_dir().join(format!("crypt4gh-malformed-{}.pub", std::process::id()));
+		for content in [
+			"",
+			"\n",
+			"-----BEGIN CRYPT4GH PUBLIC KEY-----",
+			"-----BEGIN CRYPT4GH PUBLIC KEY-----\n!!\n",
+			"ssh",
+			"ssh-",
+			"ssh-rsa",
+			"ssh-ed25519",
+			"ssh-ed25519 ",
+			"ssh-ed25519 AAAA",
+			"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5",
+			"ssh-\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+			"ss\u{20ac}",
+		] {
+			std::fs::write(&path, content).unwrap();
+			assert!(get_public_key(path.clone()).is_err(), "{content:?}");
+		}
+		std::fs::remove_file(&path).unwrap();
 	}
 
 	#[test]

@@ -30,8 +30,8 @@ const PASSPHRASE: &str = "C4GH_PASSPHRASE";
 fn parse_range(arg: Option<String>) -> Result<(usize, Option<usize>), Crypt4GHError> {
 	match arg {
 		Some(range) => {
-			// Capture regex <start-span>
-			let range_regex = Regex::new(r"(?P<start>[\d]+)-?(?P<end>[\d]+)?").expect("Bad range regex");
+			// The whole argument must match: a typo such as 10:20 would otherwise mean "10 to the end".
+			let range_regex = Regex::new(r"^(?P<start>[0-9]+)(?:-(?P<end>[0-9]+))?$").expect("Bad range regex");
 
 			match range_regex.captures(&range) {
 				Some(matched_range) => {

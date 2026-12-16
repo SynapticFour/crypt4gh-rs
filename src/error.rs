@@ -65,7 +65,7 @@ pub enum Crypt4GHError {
 	BadClientPublicKey,
 	#[error("Unable to extract public client key")]
 	BadClientPrivateKey,
-	#[error("Unable to create shared key")]
+	#[error("Unable to create shared key: the public key is invalid (low order)")]
 	BadSharedKey,
 	#[error("Invalid Peer's Public Key")]
 	InvalidPeerPubPkey,
@@ -151,7 +151,7 @@ pub enum Crypt4GHError {
 	// Parse errors
 	#[error("Unable to parse header packet length (ERROR = {0:?})")]
 	ParseHeaderPacketLengthError(Box<dyn Error + Send + Sync>),
-	#[error("Unable to parse the start of the range")]
+	#[error("Invalid range: expected <start> or <start-end> with start < end")]
 	ParseRangeError,
 
 	// // Config errors

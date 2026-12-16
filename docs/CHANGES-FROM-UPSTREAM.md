@@ -117,6 +117,13 @@ round trips, re-wrapping, ranges and region tickets.
 - **Command line:** a recipient key that does not exist is an error instead of being skipped, and
   `keygen` expands `~` in its default paths and creates `~/.c4gh` (0700). Tests:
   `tests/cli_safety.rs`.
+- **Low-order public keys are refused** (`src/kx.rs`), as in libsodium. With such a key, for example
+  32 zero bytes, the shared secret is all zeros and anyone can decrypt the file. `crypto_kx` 0.2.1
+  does not check this. `session_keys_to` and `session_keys_from` return a `Result`.
+- **`--range` must match `<start>` or `<start-end>` exactly.** `10:20` and `10-` meant "10 to the end",
+  `abc50` meant 50.
+- **Malformed public key files and private keys shorter than 32 bytes are errors instead of panics.**
+- `encrypt` skips the bytes before `range_start` without keeping them in memory.
 - `-v` no longer logs the salt and nonce of key files; logging the nonce panicked on a truncated key.
 
 Products consume this repository through `[patch.crates-io]` with a pinned revision (see README).

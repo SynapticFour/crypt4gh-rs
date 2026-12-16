@@ -95,6 +95,44 @@ fn an_empty_range_encrypts_nothing() {
 }
 
 #[test]
+fn a_malformed_range_is_an_error() {
+	let dir = Dir::new("malformed_range");
+	dir.keygen("a");
+	let encrypt = |range: &str| {
+		let range = format!("--range={range}");
+		dir.run(&["encrypt", "--recipient_pk", "a.pub", &range], &[7; 100])
+	};
+	for range in [
+		"10:20", "abc50", "10-", "-10", "10-20x", "10-20-30", "10 20", "10\n", "20-10", "10-10", "",
+	] {
+		let out = encrypt(range);
+		assert!(!out.status.success(), "{range:?}");
+		assert!(out.stdout.is_empty(), "{range:?}");
+	}
+	for (range, len) in [("10", 90), ("10-20", 9)] {
+		let out = encrypt(range);
+		assert!(out.status.success(), "{range:?}: {out:?}");
+		let out = dir.run(&["decrypt", "--sk", "a.sec"], &out.stdout);
+		assert_eq!(out.stdout.len(), len, "{range:?}");
+	}
+}
+
+/// Anyone could compute the session key of a file encrypted to such a "key".
+#[test]
+fn a_low_order_recipient_key_is_an_error() {
+	let dir = Dir::new("low_order");
+	dir.keygen("a");
+	let zero = format!(
+		"-----BEGIN CRYPT4GH PUBLIC KEY-----\n{}=\n-----END CRYPT4GH PUBLIC KEY-----\n",
+		"A".repeat(43)
+	);
+	std::fs::write(dir.0.join("zero.pub"), zero).unwrap();
+	let out = dir.run(&["encrypt", "--recipient_pk", "a.pub", "zero.pub"], b"secret");
+	assert!(!out.status.success());
+	assert!(out.stdout.is_empty());
+}
+
+#[test]
 fn a_missing_recipient_is_an_error() {
 	let dir = Dir::new("missing_recipient");
 	dir.keygen("a");
@@ -114,4 +152,23 @@ fn default_key_paths_are_in_the_home_directory() {
 	assert_eq!(mode(&dir.0.join(".c4gh/key")), 0o600);
 	assert!(dir.0.join(".c4gh/key.pub").is_file());
 	assert!(!dir.0.join("~").exists());
+}
+
+#[test]
+fn a_private_key_that_is_too_short_is_an_error_not_a_panic() {
+	let dir = Dir::new("short_key");
+	dir.keygen("a");
+	// "c4gh-v1", KDF "none", cipher "none", then a 3-byte key.
+	let short =
+		"-----BEGIN CRYPT4GH PRIVATE KEY-----\nYzRnaC12MQAEbm9uZQAEbm9uZQADYWJj\n-----END CRYPT4GH PRIVATE KEY-----\n";
+	std::fs::write(dir.0.join("short.sec"), short).unwrap();
+	let c4gh = dir.run(&["encrypt", "--recipient_pk", "a.pub"], b"secret").stdout;
+	for args in [
+		&["decrypt", "--sk", "short.sec"][..],
+		&["encrypt", "--sk", "short.sec", "--recipient_pk", "a.pub"],
+	] {
+		let out = dir.run(args, &c4gh);
+		assert_eq!(out.status.code(), Some(1), "{out:?}");
+		assert!(out.stdout.is_empty());
+	}
 }

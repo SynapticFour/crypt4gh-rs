@@ -218,10 +218,7 @@ pub fn encrypt<R: Read, W: Write>(
 		log::info!("Forwarding to position: {}", range_start);
 	}
 
-	read_buffer
-		.by_ref()
-		.take(range_start as u64)
-		.read_to_end(&mut Vec::new())
+	io::copy(&mut read_buffer.by_ref().take(range_start as u64), &mut io::sink())
 		.map_err(|e| Crypt4GHError::NotEnoughInput(range_start, e.into()))?;
 
 	log::debug!("    Span: {:?}", range_span);
