@@ -11,7 +11,8 @@
 #     pull-requests: write
 #   jobs:
 #     bump:
-#       uses: SynapticFour/crypt4gh-rs/.github/workflows/bump-consumer.yml@main
+#       # Pin a reviewed commit: this job runs with contents: write.
+#       uses: SynapticFour/crypt4gh-rs/.github/workflows/bump-consumer.yml@<commit sha>
 #       with:
 #         verify: cargo test --locked --workspace
 #
@@ -24,6 +25,9 @@
 # pull_request workflows, which is why `verify` runs here before the PR is
 # opened. Pass a GitHub App or fine-grained token as the `token` secret to
 # have the consumer's normal CI run on the PR as well.
+#
+# The bump script is fetched from the same commit as this workflow file
+# (job.workflow_sha), so a caller that pins a commit gets that commit's script too.
 name: bump-consumer
 
 on:
@@ -58,11 +62,11 @@ jobs:
         with:
           token: ${{ secrets.token || github.token }}
 
-      - name: Fetch the bump script
+      - name: Fetch the bump script (same commit as this workflow)
         uses: actions/checkout@v7
         with:
           repository: SynapticFour/crypt4gh-rs
-          ref: main
+          ref: ${{ job.workflow_sha }}
           path: .crypt4gh-rs-tools
           sparse-checkout: scripts/bump-consumer.sh
           sparse-checkout-cone-mode: false
