@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     tags: ["v*"]
   pull_request:
 
@@ -48,3 +48,21 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories bans licenses sources
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100"
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - run: cargo clippy --locked -p crypt4gh-wasm --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo build --locked -p crypt4gh-wasm --release --target wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: wasm-bindgen --target nodejs --out-dir wasm/pkg target/wasm32-unknown-unknown/release/crypt4gh_wasm.wasm
+      - name: Round trip and interop with the Python reference
+        run: |
+          pip install crypt4gh==1.8.6
+          node wasm/test/roundtrip.mjs
