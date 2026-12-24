@@ -2,8 +2,12 @@
 
 > **Status: experimental.** AEAD mode (below) is implemented behind the `experimental-aead`
 > feature; the rest is a plan. The WebAssembly spike in `wasm/` shows that the core builds for the
-> browser. Nothing here is for products yet. The longer-term format idea, **C4X**, is in
-> [C4X.md](C4X.md).
+> browser. Nothing here is for products yet.
+>
+> Two tracks share this branch. Steps 1 to 3 below work inside the Crypt4GH container (version 1
+> and the AEAD draft), so existing readers stay usable. **C4X** ([C4X.md](C4X.md)) is the new format
+> built on the same core; its roadmap reuses the work here (WebAssembly, keys from bytes, streaming
+> with seek, passkeys, plugins, post-quantum recipients) and adds object storage and enclaves.
 
 A deliberately separate line of work on top of `main`. Goal: bring what makes age pleasant to use
 (browser, passkeys, hardware keys, post-quantum recipients) to Crypt4GH without breaking the

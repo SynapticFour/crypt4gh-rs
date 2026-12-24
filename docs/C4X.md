@@ -1,7 +1,7 @@
 # C4X: Crypt4GH, extended (concept)
 
-> **Status: idea and design notes, not a specification.** Working name C4X ("Crypt4GH extended",
-> file extension `.c4x`). Nothing here is stable; the file layout will change. Comments welcome.
+> **Status: idea and design notes, not a specification.** Name: **C4X** ("Crypt4GH, extended"),
+> file extension `.c4x`. Nothing here is stable; the file layout will change. Comments welcome.
 
 ## Why
 
@@ -157,10 +157,12 @@ a device, not a place to run such code, so it fits level A, not B.
 
 ## Name
 
-C4X is a working name. It keeps "Crypt4GH" in its origin and file extension family (`.c4gh`,
-`.c4x`) while dropping the genomics-specific "GH". "CNG" was considered and dropped: it is
-Microsoft's "Cryptography API: Next Generation". Before a public release: a trademark and package
-name check (crates.io, npm, PyPI, Go modules).
+**C4X**, spoken "C-four-X", short for "Crypt4GH, extended". It keeps the origin visible in the
+file extension family (`.c4gh` → `.c4x`) and drops the genomics-specific "GH", since nothing in the
+format is specific to genomics. Crates and packages: `c4x` (reference implementation),
+`c4x-wasm` / `@synapticfour/c4x` (browser). "CNG" was considered and dropped: it is Microsoft's
+"Cryptography API: Next Generation". Before the first public release: a trademark and package name
+check (crates.io, npm, PyPI, Go modules).
 
 ## Roadmap
 
