@@ -24,9 +24,9 @@
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 
-use header::DecryptedHeaderPackets;
+use header::{DataKey, DecryptedHeaderPackets};
 
-use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{self, ChaCha20Poly1305, Key, KeyInit, Nonce};
 
 use crate::error::Crypt4GHError;
@@ -201,6 +201,40 @@ pub fn encrypt<R: Read, W: Write>(
 	range_start: usize,
 	range_span: Option<usize>,
 ) -> Result<(), Crypt4GHError> {
+	encrypt_with_mode(
+		recipient_keys,
+		read_buffer,
+		write_buffer,
+		range_start,
+		range_span,
+		false,
+	)
+}
+
+/// Like [`encrypt`], in AEAD mode (data encryption method 1, hts-specs PR #736, a draft that is
+/// not part of format version 1). Each segment authenticates its position, and the file ends
+/// with a segment shorter than a full one, so lost, reordered or cut-off segments are detected.
+///
+/// Experimental: other Crypt4GH implementations cannot read these files yet.
+#[cfg(feature = "experimental-aead")]
+pub fn encrypt_aead<R: Read, W: Write>(
+	recipient_keys: &HashSet<Keys>,
+	read_buffer: &mut R,
+	write_buffer: &mut W,
+	range_start: usize,
+	range_span: Option<usize>,
+) -> Result<(), Crypt4GHError> {
+	encrypt_with_mode(recipient_keys, read_buffer, write_buffer, range_start, range_span, true)
+}
+
+fn encrypt_with_mode<R: Read, W: Write>(
+	recipient_keys: &HashSet<Keys>,
+	read_buffer: &mut R,
+	write_buffer: &mut W,
+	range_start: usize,
+	range_span: Option<usize>,
+	aead: bool,
+) -> Result<(), Crypt4GHError> {
 	if recipient_keys.is_empty() {
 		return Err(Crypt4GHError::NoRecipients);
 	}
@@ -228,7 +262,15 @@ pub fn encrypt<R: Read, W: Write>(
 	let mut session_key = Zeroizing::new([0_u8; 32]);
 	keys::random_bytes(session_key.as_mut_slice())?;
 
-	let header_bytes = encrypt_header(recipient_keys, &Some(*session_key))?;
+	// AEAD mode: the first segment authenticates `sequence_number`, the next one plus one, and so
+	// on. The data key is unique per file, so any start works; 0 keeps files reproducible in tests.
+	let sequence_number: u64 = 0;
+	let header_bytes = if aead {
+		let packet = Zeroizing::new(header::make_packet_data_enc_aead(&session_key, sequence_number));
+		header::serialize(header::encrypt(&packet, recipient_keys)?)
+	} else {
+		encrypt_header(recipient_keys, &Some(*session_key))?
+	};
 
 	log::debug!("header length: {}", header_bytes.len());
 
@@ -247,6 +289,7 @@ pub fn encrypt<R: Read, W: Write>(
 
 	let mut segment = Vec::with_capacity(SEGMENT_SIZE);
 	let mut remaining = range_span;
+	let mut index: u64 = 0;
 	loop {
 		let wanted = remaining.map_or(SEGMENT_SIZE, |left| left.min(SEGMENT_SIZE));
 
@@ -255,10 +298,22 @@ pub fn encrypt<R: Read, W: Write>(
 		segment.clear();
 		let segment_len = read_buffer.by_ref().take(wanted as u64).read_to_end(&mut segment)?;
 		if segment_len == 0 {
+			if aead {
+				// The plaintext ended on a segment boundary (or is empty): close the file with an
+				// empty segment, so a reader can tell the end from a cut.
+				let aad = sequence_number.wrapping_add(index).to_le_bytes();
+				write_buffer.write_all(&encrypt_segment_aad(&[], fresh_nonce()?, &key, &aad)?)?;
+			}
 			break;
 		}
 
-		write_buffer.write_all(&encrypt_segment(&segment, fresh_nonce()?, &key)?)?;
+		if aead {
+			let aad = sequence_number.wrapping_add(index).to_le_bytes();
+			write_buffer.write_all(&encrypt_segment_aad(&segment, fresh_nonce()?, &key, &aad)?)?;
+		} else {
+			write_buffer.write_all(&encrypt_segment(&segment, fresh_nonce()?, &key)?)?;
+		}
+		index = index.wrapping_add(1);
 
 		if segment_len < SEGMENT_SIZE {
 			break;
@@ -303,6 +358,16 @@ pub fn encrypt_segment(data: &[u8], nonce: Nonce, key: &Key) -> Result<Vec<u8>, 
 	Ok([nonce.to_vec(), ciphertext].concat())
 }
 
+/// Encrypts a segment with additional authenticated data (AEAD mode).
+///
+/// Returns [ nonce + `encrypted_data` ].
+pub fn encrypt_segment_aad(data: &[u8], nonce: Nonce, key: &Key, aad: &[u8]) -> Result<Vec<u8>, Crypt4GHError> {
+	let ciphertext = ChaCha20Poly1305::new(key)
+		.encrypt(&nonce, Payload { msg: data, aad })
+		.map_err(|_| Crypt4GHError::NoSupportedEncryptionMethod)?;
+	Ok([nonce.to_vec(), ciphertext].concat())
+}
+
 /// Reads from the `read_buffer` and writes the decrypted data to `write_buffer`.
 ///
 /// Reads from the `read_buffer` and writes the decrypted data to `write_buffer`.
@@ -335,10 +400,11 @@ pub fn decrypt<R: Read, W: Write>(
 	let encrypted_packets = read_header_packets(read_buffer)?;
 
 	let DecryptedHeaderPackets {
-		data_enc_packets: session_keys,
+		data_enc_packets: mut raw_keys,
+		data_keys: session_keys,
 		edit_list_packet: edit_list,
 	} = header::deconstruct_header_body(encrypted_packets, keys, sender_pubkey)?;
-	let session_keys = Zeroizing::new(session_keys);
+	raw_keys.zeroize();
 
 	range_span.map_or_else(
 		|| {
@@ -439,12 +505,16 @@ impl EditList {
 /// can be output.
 fn body_decrypt_edited<W: Write>(
 	mut read_buffer: impl Read,
-	session_keys: &[Vec<u8>],
+	session_keys: &[DataKey],
 	output: &mut WriteInfo<W>,
 	edit_list: Option<Vec<u64>>,
 	range_start: usize,
 ) -> Result<(), Crypt4GHError> {
 	let edit_list = edit_list.unwrap_or_default();
+
+	let aead = session_keys.iter().any(DataKey::is_aead);
+	// Index of the next segment in this file; part of the authenticated data in AEAD mode.
+	let mut index: u64 = 0;
 
 	// Without an edit list, plaintext position = segment index * 64 KiB, so whole segments
 	// before the range can be skipped unread (spec 4.1, seg_start).
@@ -462,9 +532,14 @@ fn body_decrypt_edited<W: Write>(
 		}
 		// The skipped segments are not written, so only the rest of the offset remains.
 		output.offset -= start_segment * SEGMENT_SIZE;
+		index = start_segment as u64;
 	}
 
 	let mut edits = EditList::new(edit_list);
+	// AEAD mode: the file must end with a segment shorter than a full one (an empty one if the
+	// plaintext ends on a segment boundary). Reaching the end after a full segment means the file
+	// was cut at a segment boundary. Stopping early (range or edit list satisfied) reads no
+	// further, so the end is not checked then.
 
 	while !edits.is_done() && !output.is_full() {
 		let mut chunk = Vec::with_capacity(CIPHER_SEGMENT_SIZE);
@@ -475,10 +550,14 @@ fn body_decrypt_edited<W: Write>(
 			.map_err(|e| Crypt4GHError::ReadBlockError(e.into()))?;
 
 		if n == 0 {
+			if aead {
+				return Err(Crypt4GHError::AeadTruncated);
+			}
 			break;
 		}
 
-		let segment = decrypt_block(&chunk, session_keys)?;
+		let segment = decrypt_block(&chunk, session_keys, index)?;
+		index = index.wrapping_add(1);
 		edits.apply(&segment, output)?;
 
 		if n < CIPHER_SEGMENT_SIZE {
@@ -500,7 +579,17 @@ pub fn body_decrypt_parts<W: Write>(
 	mut output: WriteInfo<W>,
 	edit_list: Vec<u64>,
 ) -> Result<(), Crypt4GHError> {
-	body_decrypt_edited(read_buffer, &session_keys, &mut output, Some(edit_list), 0)
+	let keys = plain_keys(&session_keys);
+	body_decrypt_edited(read_buffer, &keys, &mut output, Some(edit_list), 0)
+}
+
+/// Version-1 data keys from raw 32-byte keys. Keys of another length can never decrypt and are
+/// dropped.
+fn plain_keys(session_keys: &[Vec<u8>]) -> Vec<DataKey> {
+	session_keys
+		.iter()
+		.filter_map(|k| <[u8; 32]>::try_from(k.as_slice()).ok().map(DataKey::plain))
+		.collect()
 }
 
 /// Decrypts the content read using the keys provided.
@@ -514,11 +603,24 @@ pub fn body_decrypt<W: Write>(
 	output: &mut WriteInfo<W>,
 	range_start: usize,
 ) -> Result<(), Crypt4GHError> {
-	body_decrypt_edited(read_buffer, session_keys, output, None, range_start)
+	body_decrypt_edited(read_buffer, &plain_keys(session_keys), output, None, range_start)
+}
+
+/// Like [`body_decrypt`], with data keys that may carry AEAD sequence numbers.
+pub fn body_decrypt_keys<W: Write>(
+	read_buffer: impl Read,
+	data_keys: &[DataKey],
+	output: &mut WriteInfo<W>,
+	edit_list: Option<Vec<u64>>,
+	range_start: usize,
+) -> Result<(), Crypt4GHError> {
+	body_decrypt_edited(read_buffer, data_keys, output, edit_list, range_start)
 }
 
 /// Reads and returns the first successfully decrypted block, iterating through all the session keys against one ciphersegment.
-fn decrypt_block(ciphersegment: &[u8], session_keys: &[Vec<u8>]) -> Result<Vec<u8>, Crypt4GHError> {
+/// `index` is the segment's position in this file; in AEAD mode each key authenticates
+/// `sequence_number + index` as additional data (hts-specs PR #736).
+fn decrypt_block(ciphersegment: &[u8], session_keys: &[DataKey], index: u64) -> Result<Vec<u8>, Crypt4GHError> {
 	//log::debug!("Decrypt_block()'s the cyphersegment is: {:#?}", ciphersegment);
 	if ciphersegment.len() < 12 {
 		return Err(Crypt4GHError::UnableToWrapNonce);
@@ -528,11 +630,14 @@ fn decrypt_block(ciphersegment: &[u8], session_keys: &[Vec<u8>]) -> Result<Vec<u
 
 	session_keys
 		.iter()
-		.find_map(|key| {
-			// A session key of the wrong length cannot decrypt anything; skip it.
-			let key = Zeroizing::new(Key::try_from(key.as_slice()).ok()?);
+		.find_map(|data_key| {
+			let key = Zeroizing::new(Key::from(data_key.key));
 			let nonce = Nonce::from(nonce_bytes);
-			ChaCha20Poly1305::new(&key).decrypt(&nonce, data).ok()
+			let aad = data_key.aad(index);
+			let aad: &[u8] = if data_key.is_aead() { &aad } else { &[] };
+			ChaCha20Poly1305::new(&key)
+				.decrypt(&nonce, Payload { msg: data, aad })
+				.ok()
 		})
 		.ok_or(Crypt4GHError::UnableToDecryptBlock(
 			ciphersegment.to_vec(),

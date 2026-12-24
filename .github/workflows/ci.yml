@@ -28,6 +28,8 @@ jobs:
         run: cargo test --locked
       - name: Command-line suite
         run: cargo test --locked --features bin -- --test-threads 1
+      - name: AEAD mode (experimental)
+        run: cargo test --locked --features experimental-aead --test aead
 
   lint:
     runs-on: ubuntu-latest
@@ -40,6 +42,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --features bin -- -D warnings
+      - run: cargo clippy --locked --all-targets --features bin,experimental-aead -- -D warnings
 
   deny:
     runs-on: ubuntu-latest

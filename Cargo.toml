@@ -26,6 +26,8 @@ required-features = ["bin"]
 # pretty_env_logger or regex.
 [features]
 bin = ["dep:clap", "dep:regex", "dep:rpassword", "dep:pretty_env_logger"]
+# Writes files in AEAD mode (hts-specs PR #736, a draft). Reading them needs no feature.
+experimental-aead = []
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"], optional = true }
@@ -107,6 +109,11 @@ required-features = ["bin"]
 name = "test_segments"
 path = "tests/test_segments.rs"
 required-features = ["bin"]
+
+[[test]]
+name = "aead"
+path = "tests/aead.rs"
+required-features = ["experimental-aead"]
 
 [profile.release]
 lto = true

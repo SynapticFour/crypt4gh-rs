@@ -1,8 +1,9 @@
 # The `next` release line
 
-> **Status: documentation only.** This plan is parked until there is time for it. The
-> WebAssembly spike in `wasm/` stays as proof that the core builds for the browser; nothing here is
-> for products yet.
+> **Status: experimental.** AEAD mode (below) is implemented behind the `experimental-aead`
+> feature; the rest is a plan. The WebAssembly spike in `wasm/` shows that the core builds for the
+> browser. Nothing here is for products yet. The longer-term format idea, **C4X**, is in
+> [C4X.md](C4X.md).
 
 A deliberately separate line of work on top of `main`. Goal: bring what makes age pleasant to use
 (browser, passkeys, hardware keys, post-quantum recipients) to Crypt4GH without breaking the
@@ -49,9 +50,16 @@ the writer switches to the official number and the reader accepts both for a tra
   `payload`. A vector that fails is either fixed or listed with a reason. Same job for the WASM
   build, so the browser core passes the same vectors.
 - [ ] **`pbkdf2_hmac_sha256` private keys**, the one testkit vector that fails today.
-- [ ] **AEAD mode** (`experimental-aead`): follow the hts-specs draft (data method 1, header
-  packet type 2 `sequence_number`), which binds each segment to its position and detects
-  truncation, as age's STREAM does. Track the draft; do not ship a writer before it is final.
+- [x] **AEAD mode**, as drafted in hts-specs PR #736: data encryption method 1 holds the key and an
+  `le_uint64 sequence_number`; the segment at index `i` authenticates `sequence_number + i`; an
+  empty segment closes a file that ends on a segment boundary. Reading is always on (version-1
+  readers refuse these files cleanly); writing needs the `experimental-aead` feature
+  (`encrypt_aead`). Mixed methods are refused. `tests/aead.rs`; crypt4gh-testkit
+  `extensions/aead-draft-pr736/`: 17 of 17. The draft is not final, so neither is this.
+- [ ] **Cutting AEAD files** (`rearrange`): one key packet per kept run of segments, with the
+  sequence number shifted so original positions still authenticate, and an empty closing segment
+  written by the party that cuts (it holds the data key). Refused with `AeadRearrangeUnsupported`
+  until then.
 
 ## Step 2: browser and passkeys
 

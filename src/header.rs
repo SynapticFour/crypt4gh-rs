@@ -48,10 +48,65 @@ struct HeaderPackets {
 	edit_list_packet: Option<Vec<u8>>,
 }
 
+/// Data encryption method `chacha20_ietf_poly1305` (format version 1).
+pub const DATA_METHOD_CHACHA20: u32 = 0;
+/// Data encryption method `chacha20_ietf_poly1305_with_AEAD` (hts-specs PR #736, draft):
+/// each segment authenticates `sequence_number + index` as additional data.
+pub const DATA_METHOD_CHACHA20_AEAD: u32 = 1;
+
+/// A data key from a `data_encryption_parameters` packet. The key is wiped when dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DataKey {
+	/// The 32-byte ChaCha20-Poly1305 key.
+	pub key: [u8; 32],
+	/// `Some` in AEAD mode: the sequence number paired with this key.
+	pub sequence_number: Option<u64>,
+}
+
+impl Drop for DataKey {
+	fn drop(&mut self) {
+		self.key.zeroize();
+	}
+}
+
+impl zeroize::ZeroizeOnDrop for DataKey {}
+
+impl std::fmt::Debug for DataKey {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("DataKey")
+			.field("key", &"<redacted>")
+			.field("sequence_number", &self.sequence_number)
+			.finish()
+	}
+}
+
+impl DataKey {
+	/// A version-1 key (no sequence number).
+	pub fn plain(key: [u8; 32]) -> Self {
+		Self {
+			key,
+			sequence_number: None,
+		}
+	}
+
+	/// True in AEAD mode.
+	pub fn is_aead(&self) -> bool {
+		self.sequence_number.is_some()
+	}
+
+	/// The additional authenticated data for the segment at `index` in this file.
+	pub(crate) fn aad(&self, index: u64) -> [u8; 8] {
+		self.sequence_number
+			.map_or([0; 8], |sequence| sequence.wrapping_add(index).to_le_bytes())
+	}
+}
+
 /// Contains the parsed data of the packets
 pub struct DecryptedHeaderPackets {
-	/// The packets that are coded as data
+	/// The 32-byte data keys, in the order of their packets
 	pub data_enc_packets: Vec<Vec<u8>>,
+	/// The same keys with their sequence numbers (AEAD mode)
+	pub data_keys: Vec<DataKey>,
 	/// The packets that are an edit list
 	pub edit_list_packet: Option<Vec<u64>>,
 }
@@ -299,14 +354,41 @@ fn partition_packets(packets: Vec<Vec<u8>>) -> Result<HeaderPackets, Crypt4GHErr
 	})
 }
 
-/// `data_encryption_parameters` body (spec 3.2.3): method, then the 32-byte key. Anything after
-/// the key is padding (spec 3.2.1) and is ignored.
-fn parse_enc_packet(packet: &[u8]) -> Result<Vec<u8>, Crypt4GHError> {
+/// `data_encryption_parameters` body (spec 3.2.3): method, then the 32-byte key, and in AEAD mode
+/// an `le_uint64` sequence number. Anything after that is padding (spec 3.2.1) and is ignored.
+fn parse_enc_packet(packet: &[u8]) -> Result<DataKey, Crypt4GHError> {
+	let key = |range: std::ops::Range<usize>| -> Result<[u8; 32], Crypt4GHError> {
+		packet
+			.get(range)
+			.and_then(|k| <[u8; 32]>::try_from(k).ok())
+			.ok_or(Crypt4GHError::NoKey)
+	};
 	match le_u32(packet) {
-		Some(0) => packet.get(4..36).map(<[u8]>::to_vec).ok_or(Crypt4GHError::NoKey),
+		Some(DATA_METHOD_CHACHA20) => Ok(DataKey::plain(key(4..36)?)),
+		Some(DATA_METHOD_CHACHA20_AEAD) => {
+			let sequence = packet
+				.get(36..44)
+				.and_then(|n| <[u8; 8]>::try_from(n).ok())
+				.ok_or(Crypt4GHError::NoKey)?;
+			Ok(DataKey {
+				key: key(4..36)?,
+				sequence_number: Some(u64::from_le_bytes(sequence)),
+			})
+		},
 		Some(method) => Err(Crypt4GHError::UnsupportedEncryptionMethod(method)),
 		None => Err(Crypt4GHError::NoKey),
 	}
+}
+
+/// Constructs a `data_encryption_parameters` packet for AEAD mode (hts-specs PR #736, draft).
+pub fn make_packet_data_enc_aead(session_key: &[u8; 32], sequence_number: u64) -> Vec<u8> {
+	[
+		HeaderPacketType::DataEnc.to_bytes(),
+		DATA_METHOD_CHACHA20_AEAD.to_le_bytes().to_vec(),
+		session_key.to_vec(),
+		sequence_number.to_le_bytes().to_vec(),
+	]
+	.concat()
 }
 
 /// `data_edit_list` body (spec 3.2.4): `number_lengths`, then that many `le_uint64` lengths.
@@ -350,10 +432,15 @@ pub fn deconstruct_header_body(
 		return Err(Crypt4GHError::NoSupportedEncryptionMethod);
 	}
 
-	let session_keys = data_enc_packets
+	let data_keys = data_enc_packets
 		.iter()
 		.map(|d| parse_enc_packet(d))
 		.collect::<Result<Vec<_>, Crypt4GHError>>()?;
+
+	// Spec 3.3.3 (SHOULD) and the AEAD draft (MUST): all data keys use the same method.
+	if data_keys.iter().any(DataKey::is_aead) && !data_keys.iter().all(DataKey::is_aead) {
+		return Err(Crypt4GHError::MixedDataEncryptionMethods);
+	}
 
 	let edit_list = match edit_list_packet {
 		Some(packet) => Some(parse_edit_list_packet(&packet)?),
@@ -361,7 +448,8 @@ pub fn deconstruct_header_body(
 	};
 
 	Ok(DecryptedHeaderPackets {
-		data_enc_packets: session_keys,
+		data_enc_packets: data_keys.iter().map(|k| k.key.to_vec()).collect(),
+		data_keys,
 		edit_list_packet: edit_list,
 	})
 }
@@ -581,6 +669,15 @@ pub fn rearrange<'a>(
 		data_enc_packets,
 		edit_list_packet,
 	} = partition_packets(decrypted_packets)?;
+
+	// Cutting an AEAD file needs one key packet per kept run, with shifted sequence numbers, and a
+	// closing segment; see docs/NEXT.md.
+	if data_enc_packets
+		.iter()
+		.any(|p| le_u32(p) == Some(DATA_METHOD_CHACHA20_AEAD))
+	{
+		return Err(Crypt4GHError::AeadRearrangeUnsupported);
+	}
 
 	let existing_edits = match edit_list_packet {
 		Some(packet) => parse_edit_list_packet(&packet)?,

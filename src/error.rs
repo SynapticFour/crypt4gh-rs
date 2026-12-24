@@ -200,6 +200,14 @@ pub enum Crypt4GHError {
 	// #[error("AMQP Error")]
 	// AMQPError(#[from] amiquip::Error),
 
+	// AEAD mode (hts-specs PR #736 draft)
+	#[error("Data encryption methods are mixed in one header")]
+	MixedDataEncryptionMethods,
+	#[error("The file is truncated: the last segment of an AEAD-mode file must be shorter than a full segment")]
+	AeadTruncated,
+	#[error("Rearranging files in AEAD mode is not supported yet")]
+	AeadRearrangeUnsupported,
+
 	// IO
 	#[error("IO failed")]
 	IoError(#[from] std::io::Error),
