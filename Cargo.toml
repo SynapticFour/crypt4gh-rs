@@ -30,7 +30,7 @@ bin = ["dep:clap", "dep:regex", "dep:rpassword", "dep:pretty_env_logger"]
 [dependencies]
 clap = { version = "4", features = ["derive", "env"], optional = true }
 regex = { version = "1.5", optional = true }
-rpassword = { version = "7", optional = true }
+rpassword = { version = "8", optional = true }
 # Only the scalar engine is used; "simd-unsafe" (default since 0.23) would add unused unsafe code.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
