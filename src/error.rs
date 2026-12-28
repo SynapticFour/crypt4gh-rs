@@ -35,7 +35,11 @@ pub enum Crypt4GHError {
 	InvalidSSHKey,
 	#[error("Unable to wrap nonce")]
 	UnableToWrapNonce,
-	#[error("Could not decrypt block: {0:?}, {1:?}")]
+	// The first field is the block itself. Printing it with `{:?}` rendered one failed
+	// 64 KiB segment as about 290 kB of decimal numbers, and a consumer that logs the error
+	// wrote that to its log for every failure. The bytes say nothing a reader can act on --
+	// the size and the reason do -- and anyone who needs them can still match the variant.
+	#[error("Could not decrypt block of {} bytes: {}", .0.len(), .1)]
 	UnableToDecryptBlock(Vec<u8>, String),
 	#[error("Unable to decode with base64 the key (ERROR = {0:?})")]
 	BadBase64Error(Box<dyn Error + Send + Sync>),
